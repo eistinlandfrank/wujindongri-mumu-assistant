@@ -27,6 +27,20 @@ python src/wjdr_mumu_assistant_qt.py
 
 在源码启动命令后加 `--device <ADB序列号>` 可指定在线实例。查找实现可参考[代码模块索引](docs/code-map.md)。识图命令见[快速识图工具](docs/fast-vision.md)。
 
+### 巨熊集结自动补队
+
+在活动开始后运行以下命令，将实例名换成 MuMu 多开器中的名称。可重复传入 `--account` 同时运行多个已登录的账号。
+
+```powershell
+python scripts/run_bear_rallies.py --account "实例 A" --account "实例 B"
+```
+
+脚本边翻联盟战争列表边识别巨熊集结，在当前画面符合条件的绿色加号中随机选择，按盾 1%、矛 1%、射 98% 出征。有空位就继续补，满队后在野外等回兵。每 5 分钟重新统计本轮出征次数，补队根据游戏显示的剩余空位执行。若出征回执无法确认，脚本暂停该账号并保留记录，其他账号继续。
+
+默认活动在北京时间 21:00 结束，20:55 停止派兵。可用 `--event-end HH:MM` 指定当场结束时间。加 `--status` 只查看账号状态。按 **Ctrl+C** 停止脚本。
+
+### 编译便携版
+
 编译便携版需要 PyInstaller 和 Windows .NET Framework 的 C# 编译器。在仓库目录执行以下命令。
 
 ```powershell

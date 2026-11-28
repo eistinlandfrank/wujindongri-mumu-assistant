@@ -1,0 +1,480 @@
+"""Join Mutated Bear rallies from the Alliance War list with 1:1:98 troops."""
+from __future__ import annotations
+
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta
+from pathlib import Path
+import random
+import re
+import signal
+import sys
+from tempfile import TemporaryDirectory
+from threading import Event
+import time
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from wjdr_backend import (
+    DeviceLease, MuMuADB, match_beast_rally_progress_sidebar_expanded, match_beast_rally_world_search,
+    read_daily_gather_formation_capacity,
+)
+from wjdr_bear import (
+    POLL_SECONDS, TRAP_END, ZONE, PageTimeout, _color, _in, _read_ledger,
+    account_file, compact, ledger, nickname, normalized, record_dispatch, troop_limit_dialog, wave_at,
+)
+from wjdr_bear_war import WarBearFlow, list_position, war_page, war_rallies
+from wjdr_beast_hunt import read_compact_capacity, read_compact_queue_icons
+from wjdr_beast_supervision import verify_bound_identity
+from wjdr_fortress_ocr import FortressOcr, embedded_text
+
+
+RATIO = ("1", "1", "98")
+RATIO_LABELS = tuple(f"{value}%" for value in RATIO)
+RATIO_INPUT_ROWS = (578, 738, 898)
+CLOCK = re.compile(r"(\d{1,2}):(\d{2}):(\d{2})")
+
+
+def clock_seconds(text):
+    match = CLOCK.search(text)
+    if match:
+        hours, minutes, secs = map(int, match.groups())
+        if minutes < 60 and secs < 60:
+            return 3600 * hours + 60 * minutes + secs
+    return None
+
+
+def late_warning(image, items):
+    if (_in(items, "确认", 335, 442, 440, 545)
+            and any("必须加速" in row.text and 587 < row.y < 654 for row in items)
+            and any("仍要派兵" in row.text and 635 < row.y < 697 for row in items)):
+        return _in(items, "取消", 155, 270, 818, 905)
+    return None
+
+
+def departure_page(image, items):
+    return _in(items, "出征", 65, 250, 8, 78) and _in(items, "出征", 510, 750, 1250, 1390)
+
+
+def event_window(now, event_end):
+    if now.tzinfo is None:
+        raise ValueError("请使用带时区的活动时间")
+    now = now.astimezone(ZONE)
+    end = datetime.combine(now.date(), event_end, ZONE)
+    next_end = end + timedelta(days=1)
+    if now >= next_end - timedelta(minutes=30):
+        end = next_end
+    return end - timedelta(minutes=30), end - timedelta(minutes=5)
+
+
+class RatioBearFlow(WarBearFlow):
+    def require_active(self):
+        if self.input_stopped():
+            raise InterruptedError()
+
+    def form(self, raw, image):
+        def check(current, items):
+            dispatch = departure_page(current, items)
+            ratio = _in(items, "比例分配", 250, 420, 1270, 1390)
+            if dispatch and ratio:
+                red, green, blue = _color(current, (dispatch.x - 15, dispatch.y))
+                if 25 < red < 145 and green > red + 36 and blue > green + 31:
+                    return dispatch, ratio
+            return None
+
+        return self.read(image, check)
+
+    def footer(self, image):
+        return tuple(
+            compact(embedded_text(self.ocr, image.crop((left, 1170, right, 1210)).resize((238, 126))) or "")
+            for left, right in ((288, 373), (454, 537), (625, 727))
+        )
+
+    def ratio_dialog(self, image):
+        def check(current, items):
+            if not (_in(items, "比例分配", 270, 475, 300, 394)
+                    and _in(items, "射手", 145, 270, 780, 881)):
+                return None
+            return _in(items, "确定", 315, 470, 1020, 1110)
+
+        return self.read(image, check)
+
+    def ratio_without_keyboard(self, raw, image):
+        dialog = self.ratio_dialog(image)
+        return dialog if dialog and not _in(self.ocr_lines, "OK", 690, 770, 1320, 1388) else None
+
+    def keyboard(self, raw, image):
+        if self.ratio_dialog(image):
+            return _in(self.ocr_lines, "OK", 690, 770, 1320, 1388)
+        return None
+
+    def modal_value(self, image, y):
+        crop = image.crop((618, y - 21, 682, y + 21)).resize((256, 168))
+        return compact(embedded_text(self.ocr, crop) or "")
+
+    def apply_ratio(self, ratio_button, view):
+        self.tap(ratio_button.point, view)
+        self.await_page(self.ratio_without_keyboard, "比例分配弹窗", seconds=3)
+        for y, wanted in zip(RATIO_INPUT_ROWS, RATIO):
+            def current_value(raw, image):
+                if self.ratio_without_keyboard(raw, image):
+                    value = self.modal_value(image, y)
+                    return value if value.isdecimal() else None
+                return None
+
+            current, view = self.await_page(current_value, "比例数字", seconds=3)
+            if current == wanted:
+                continue
+            self.tap((649, y), view)
+            self.await_page(self.keyboard, "比例数字输入框", seconds=2)
+            self.require_active()
+            self.target.shell(["input", "keyevent", "123", "67", "67", "67"], timeout=3)
+            self.require_active()
+            self.target.shell(["input", "text", wanted], timeout=3)
+            ok, view = self.await_page(self.keyboard, "比例数字输入完成", seconds=2)
+            self.tap(ok.point, view)
+            self.await_page(lambda raw, image: current_value(raw, image) == wanted,
+                            "已填写的比例数字", seconds=3)
+
+        def confirm(raw, image):
+            confirm_button = self.ratio_without_keyboard(raw, image)
+            if confirm_button and tuple(self.modal_value(image, y) for y in RATIO_INPUT_ROWS) == RATIO:
+                return confirm_button
+            return None
+
+        ok, view = self.await_page(confirm, "比例 1:1:98", seconds=3)
+        self.tap(ok.point, view)
+
+    def eligible(self, image):
+        if not self.read(image, war_page):
+            return None
+        # This mode requires a readable timer. The existing named mode can
+        # fall back to five minutes when OCR only identifies the timer label.
+        items = [row for row in self.ocr_lines
+                 if not row.text.startswith("集结中:") or clock_seconds(row.text) is not None]
+        visible_names = {nickname(row.text.lstrip(".,·、~`'@")) for row in items
+                         if 264 <= row.x <= 382 and 200 <= row.y <= 1070}
+        now = time.time()
+        return [rally for rally in war_rallies(image, items, visible_names)
+                if rally.seconds > 12 and self.ignored.get(rally.card.key, 0) <= now]
+
+    def back_from_form(self):
+        self.await_page(lambda raw, image: self.read(image, departure_page), "返回集结列表前核对出征页", seconds=3)
+        self.require_active()
+        self.target.back()
+        self.open_war()
+
+    def checked_formation(self, raw, image):
+        controls = self.form(raw, image)
+        if not controls or self.footer(image) != RATIO_LABELS:
+            return None
+        dispatch, _ = controls
+        travel = next((value for row in self.ocr_lines
+                       if 490 <= row.x <= 665 and 1230 <= row.y <= 1285
+                       and (value := clock_seconds(row.text)) is not None), None)
+        if travel is None:
+            crop = image.crop((490, 1233, 683, 1282)).resize((579, 147))
+            travel = clock_seconds(embedded_text(self.ocr, crop) or "")
+        capacity = read_daily_gather_formation_capacity(raw)
+        if capacity and capacity.selected_troops > 0:
+            return dispatch, capacity.selected_troops, travel
+        for row in self.ocr_lines:
+            if 55 <= row.x <= 125 and 199 <= row.y <= 229 and row.right <= 361:
+                match = re.search(r"(\d[\d,]*)/(\d[\d,]*)", row.text)
+                if match:
+                    selected, limit = (int(value.replace(",", "")) for value in match.groups())
+                    if 0 < selected <= limit <= 5_000_000:
+                        return dispatch, selected, travel
+        return None
+
+    def receipt(self, raw, image):
+        if cancel := self.read(image, late_warning):
+            return "rejected", cancel.point
+        if point := self.read(image, troop_limit_dialog):
+            return "rejected", point
+        if self.read(image, war_page):
+            return "submitted", None
+        return None
+
+    def board_one(self, rally, view, seen_at):
+        expiry = seen_at + rally.seconds
+        key = rally.card.key
+        self.tap(rally.card.point, view)
+        try:
+            self.await_page(self.form, "绿色加号的出征页", seconds=4)
+        except PageTimeout:
+            for _ in range(2):
+                image, _ = normalized(self.target.screenshot(timeout=3))
+                if not self.read(image, war_page):
+                    raise
+            self.ignored[key] = expiry
+            self.report("集结位已变化，继续找下一条")
+            return False
+
+        raw = self.target.screenshot(timeout=3)
+        image, view = normalized(raw)
+        controls = self.form(raw, image)
+        if not controls:
+            raise PageTimeout("出征页不再可确认")
+        if self.footer(image) != RATIO_LABELS:
+            self.apply_ratio(controls[1], view)
+        first, _ = self.await_page(self.checked_formation, "核对比例 1:1:98 和兵力", seconds=4)
+        (dispatch, troops, travel), view = self.await_page(self.checked_formation, "复核出征配置", seconds=3)
+        if troops != first[1]:
+            raise PageTimeout("出征兵力仍在变化")
+        if (rally.room is not None and troops > rally.room) or travel is None or expiry <= time.time() + travel + 5:
+            self.ignored[key] = expiry
+            self.report("集结剩余兵力或到达时间未满足要求，继续找下一条")
+            self.back_from_form()
+            return False
+
+        self.require_active()
+        record_dispatch(self.day, key, expires=expiry + 5, path=self.path, limit_per_wave=False)
+        try:
+            self.tap(dispatch.point, view)
+        except InterruptedError:
+            record_dispatch(self.day, key, expires=expiry + 5, rejected=True, path=self.path)
+            raise
+        (outcome, point), view = self.await_page(self.receipt, "巨熊出征回执", seconds=10)
+        self.ignored[key] = expiry + 5
+        if outcome == "submitted":
+            record_dispatch(self.day, key, expires=expiry + 5, submitted=True, path=self.path)
+            return True
+        # The recognized negative receipt settles the attempt even if the
+        # deadline arrives before the dialog can be dismissed.
+        record_dispatch(self.day, key, expires=expiry + 5, rejected=True, path=self.path)
+        if self.input_stopped():
+            return False
+        self.tap(point, view)
+
+        def resolved(raw, image):
+            if self.read(image, war_page):
+                return "list"
+            if self.read(image, departure_page):
+                return "form"
+            return None
+
+        page, _ = self.await_page(resolved, "关闭派兵提示后的回执", seconds=4)
+        self.report("已关闭派兵提示，继续查找")
+        if page == "form":
+            self.back_from_form()
+        return False
+
+    def queue(self):
+        def read(raw, image):
+            if (not match_beast_rally_world_search(raw, .90)[0]
+                    or match_beast_rally_progress_sidebar_expanded(raw, .90)[0]):
+                return None
+            capacity = read_compact_capacity(raw, world_proven=True)
+            if capacity and capacity.evidence == "hidden_idle":
+                return 0, 0
+            if capacity and capacity.total and len(read_compact_queue_icons(raw, capacity)) == capacity.used:
+                return capacity.used, capacity.total
+        first, _ = self.await_page(read, "野外行军计数", seconds=5)
+        for _ in range(3):
+            second, _ = self.await_page(read, "复核野外行军计数", seconds=4)
+            if first == second:
+                return second
+            first = second
+        raise PageTimeout("行军队列正在变化")
+
+    def enter_world(self):
+        def page(raw, image):
+            if match_beast_rally_world_search(raw, .90)[0]:
+                return "world", None
+
+            def city(current, items):
+                if (_in(items, "背包", 250, 385, 1330, 1393)
+                        and _in(items, "联盟", 510, 635, 1330, 1393)):
+                    return _in(items, "野外", 610, 755, 1320, 1393)
+                return None
+
+            if button := self.read(image, city):
+                return "city", button.point
+            return None
+
+        (state, point), view = self.await_page(page, "已登录的城镇或野外", seconds=6)
+        if state == "city":
+            self.tap(point, view)
+            self.await_page(lambda raw, image: match_beast_rally_world_search(raw, .90)[0],
+                            "进入野外", seconds=6)
+
+    def run_event(self):
+        prior = ledger(self.path, self.day, all_waves=True)
+        self.ignored.update((row["key"], row["expires"]) for row in prior)
+        current_wave = wave_at()
+        self.enter_world()
+        used, total = self.queue()
+
+        def capacity_text():
+            return f"{used}/{total}" if total else "0（行军列表收起，上限待读取）"
+
+        self.report(f"野外行军 {capacity_text()} · 本轮已出征 {len(ledger(self.path, self.day))} 次")
+        at_war = False
+        last_position = None
+        last_motion = time.monotonic()
+        next_scroll = 0.0
+        toward_bottom = True
+        while not self.input_stopped():
+            wave = wave_at()
+            if wave != current_wave:
+                current_wave = wave
+                count = len(ledger(self.path, self.day))
+                self.report(f"进入新一轮 · 本轮已出征 {count} 次")
+            if total and used >= total:
+                used, total = self.queue()
+                if total and used >= total:
+                    self.stop.wait(POLL_SECONDS)
+                    continue
+            if not at_war:
+                self.open_war()
+                at_war = True
+                last_position = None
+                toward_bottom = True
+            image, view = normalized(self.target.screenshot(timeout=3))
+            eligible = self.eligible(image)
+            if eligible is None:
+                self.await_page(lambda raw, image: self.read(image, war_page), "联盟战争列表", seconds=4)
+                continue
+            if eligible:
+                pick = random.choice(eligible)
+                seen_at = time.time()
+                image, view = normalized(self.target.screenshot(timeout=3))
+                match = next((row for row in self.eligible(image) or ()
+                              if row.card.key == pick.card.key
+                              and abs(row.card.point[1] - pick.card.point[1]) <= 5), None)
+                if match is not None:
+                    if self.board_one(match, view, seen_at):
+                        count = len(ledger(self.path, self.day))
+                        self.report(f"按 1:1:98 出征 · 本轮已出征 {count} 次")
+                        self.await_page(lambda raw, image: self.read(image, war_page),
+                                        "核对出征回执后的集结列表", seconds=3)
+                        self.require_active()
+                        self.target.back()
+                        at_war = False
+                        used, total = self.queue()
+                        self.report(f"野外行军 {capacity_text()}")
+                        if total and used >= total:
+                            self.report("队列已满，在野外等待回兵")
+                    last_position = None
+                    toward_bottom = True
+                continue
+            position = list_position(image)
+            now = time.monotonic()
+            changed = last_position is None or np.abs(last_position - position).mean() > 5
+            if changed:
+                last_motion = now
+            at_end = not changed and now - last_motion >= 0.8
+            if now >= next_scroll and (changed or at_end):
+                if at_end:
+                    toward_bottom = not toward_bottom
+                self.scroll(view, toward_bottom=toward_bottom)
+                last_position = position
+                last_motion = time.monotonic()
+                next_scroll = last_motion + 0.15
+            self.stop.wait(POLL_SECONDS)
+
+
+def report_status(flow):
+    records = _read_ledger(flow.path, flow.day)
+    pending = any(row["state"] == "sent" for row in records)
+    raw = flow.target.screenshot(timeout=3)
+    image, _ = normalized(raw)
+    if match_beast_rally_world_search(raw, .90)[0]:
+        used, total = flow.queue()
+        status = f"野外行军 {used}/{total}" if total else "野外无行军队伍"
+    elif flow.read(image, war_page):
+        status = "联盟战争集结列表"
+    elif flow.read(image, late_warning) or flow.read(image, troop_limit_dialog):
+        status = "游戏拒绝派兵提示"
+    elif flow.read(image, departure_page):
+        status = "出征编队页"
+    else:
+        status = "未识别到野外、集结列表或编队页"
+    detail = "有待核实的出征" if pending else f"本轮已出征 {len(ledger(flow.path, flow.day))} 次"
+    flow.report(f"{status} · {detail}")
+
+
+def run_account(account, stop, *, status, event_end):
+    def report(message):
+        print(f"{datetime.now(ZONE):%H:%M:%S} [{account}] {message}", flush=True)
+
+    target = MuMuADB()
+    lease = None
+    cutoff = None
+    try:
+        target.players = target._manager_players()
+        matches = [player for player in target.players if player.get("name") == account
+                   and (player.get("is_process_started") or player.get("is_android_started"))]
+        if len(matches) != 1:
+            raise ValueError("请使用唯一的、运行中的 MuMu 实例名称")
+        player = matches[0]
+        device = f"{player.get('adb_host_ip') or '127.0.0.1'}:{player['adb_port']}"
+        target._run(["connect", device], timeout=4)
+        target.set_device(device)
+        identity = target.device_identity()
+        if not identity.startswith(f"mumu:{player['index']}:android:"):
+            raise ValueError("无法匹配当前 MuMu 实例和 Android 身份")
+        path = account_file(identity, "ledger")
+        lease = DeviceLease(identity)
+        if not lease.acquire():
+            raise ValueError("该账号已有任务运行")
+        if not target.foreground_is_game():
+            raise ValueError("请先在这个实例中打开并登录无尽冬日")
+        with TemporaryDirectory(prefix="wjdr-bear-ocr-") as scratch, FortressOcr(Path(scratch), stop) as ocr:
+            flow = RatioBearFlow(target, stop, ocr, {}, path, report)
+            if status:
+                report_status(flow)
+            else:
+                now = datetime.now(ZONE)
+                start, cutoff = event_window(now, event_end)
+                if not start <= now < cutoff:
+                    raise ValueError(f"本场可加入集结的时间是 {start:%H:%M} 至 {cutoff:%H:%M}（北京时间）")
+                if verify_bound_identity(target, device, identity) is not True:
+                    raise ValueError("运行前无法重新确认实例身份")
+                flow.day = start.date().isoformat()
+                flow.stop_at = cutoff.timestamp()
+                report(f"每 5 分钟重新计数，{cutoff:%H:%M} 停止派兵")
+                flow.run_event()
+                report("已到截止时间，停止派兵" if not stop.is_set() else "已停止")
+    except InterruptedError:
+        message = "已到截止时间，停止派兵" if cutoff and datetime.now(ZONE) >= cutoff else "已停止"
+        report(message)
+    except (RuntimeError, ValueError, OSError, KeyError) as exc:
+        report(f"已暂停 · {exc}")
+        return False
+    finally:
+        try:
+            target._ipc_screenshots.close()
+        finally:
+            if lease is not None:
+                lease.release()
+    return True
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--account", action="append", required=True,
+                        help="MuMu 的实例名称，可重复传入以同时运行多个账号")
+    parser.add_argument("--event-end", default=TRAP_END.strftime("%H:%M"),
+                        help="本场活动的北京时间结束点，默认为 21:00")
+    parser.add_argument("--status", action="store_true", help="仅查看状态，不执行游戏操作")
+    args = parser.parse_args()
+    try:
+        event_end = datetime.strptime(args.event_end, "%H:%M").time()
+    except ValueError:
+        parser.error("活动结束时间须使用 HH:MM")
+    accounts = list(dict.fromkeys(args.account))
+    stop = Event()
+    signal.signal(signal.SIGINT, lambda *_: stop.set())
+    with ThreadPoolExecutor(max_workers=len(accounts)) as executor:
+        tasks = [executor.submit(run_account, account, stop, status=args.status, event_end=event_end)
+                 for account in accounts]
+        results = [task.result() for task in tasks]
+    return 0 if all(results) else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

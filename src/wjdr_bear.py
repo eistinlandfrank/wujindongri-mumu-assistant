@@ -119,7 +119,9 @@ def set_wave_count(day, count, *, path, now=None):
 
 
 @_serialized_account_write
-def record_dispatch(day, key, *, expires, confirm=False, rejected=False, submitted=False, path, now=None):
+def record_dispatch(day, key, *, expires, confirm=False, rejected=False, submitted=False, path, now=None,
+                    limit_per_wave=True):
+    """Reserve one dispatch, or settle its receipt. Capacity mode checks live slots before calling."""
     records = _read_ledger(path, day)
     now = time.time() if now is None else now
     current = wave_at(now)
@@ -132,7 +134,7 @@ def record_dispatch(day, key, *, expires, confirm=False, rejected=False, submitt
         else:
             pending[0]["state"] = "submitted" if submitted else "confirmed"
     else:
-        if pending or wave_count(records, current) >= LIMIT or any(
+        if pending or (limit_per_wave and wave_count(records, current) >= LIMIT) or any(
             record["key"] == key and record["expires"] > now for record in records
         ):
             raise ValueError("打熊出征已达上限、已有相同集结或有待核实记录")
