@@ -73,6 +73,15 @@ def event_window(now, event_end):
     return end - timedelta(minutes=30), end - timedelta(minutes=5)
 
 
+def list_bottom_edge(image):
+    card = np.asarray(image.crop((35, 1191, 725, 1204)))
+    gap = np.asarray(image.crop((35, 1209, 725, 1221)), dtype=np.int16)
+    red, green, blue = gap.transpose((2, 0, 1))
+    light_card = (card[:, :, 0] > 150) & (card[:, :, 1] > 100) & (card[:, :, 2] > 85)
+    blue_gap = (red < 68) & (green > red + 20) & (blue > green + 24) & (blue > 83)
+    return light_card.mean() > .90 and blue_gap.mean() > .95
+
+
 class RatioBearFlow(WarBearFlow):
     own = None
 
@@ -388,6 +397,8 @@ class RatioBearFlow(WarBearFlow):
             if not at_war:
                 self.open_war()
                 at_war = True
+                if self.own is not None:
+                    self.reach_bottom()
                 last_position = None
                 toward_bottom = True
             image, view = normalized(self.target.screenshot(timeout=3))
@@ -424,6 +435,9 @@ class RatioBearFlow(WarBearFlow):
                     last_position = None
                     toward_bottom = True
                 continue
+            if self.own is not None:
+                self.stop.wait(POLL_SECONDS)
+                continue
             position = list_position(image)
             now = time.monotonic()
             changed = last_position is None or np.abs(last_position - position).mean() > 5
@@ -438,6 +452,36 @@ class RatioBearFlow(WarBearFlow):
                 last_motion = time.monotonic()
                 next_scroll = last_motion + 0.15
             self.stop.wait(POLL_SECONDS)
+
+    def reach_bottom(self):
+        deadline = time.monotonic() + 16
+        before_scroll = None
+        scrolled_at = 0.0
+        edge_seen_at = None
+        while time.monotonic() < deadline:
+            self.require_active()
+            image, view = normalized(self.target.screenshot(timeout=3))
+            if self.read(image, war_page):
+                position = list_position(image)
+                now = time.monotonic()
+                if list_bottom_edge(image):
+                    if edge_seen_at is None:
+                        edge_seen_at = now
+                    elif now - edge_seen_at >= 0.3:
+                        self.report("已到列表底部，停住等最下面的集结")
+                        return
+                    self.stop.wait(POLL_SECONDS)
+                    continue
+                edge_seen_at = None
+                if before_scroll is None or np.abs(before_scroll - position).mean() > 5:
+                    self.scroll(view, toward_bottom=True)
+                    before_scroll = position
+                    scrolled_at = time.monotonic()
+                elif now - scrolled_at >= 0.7:
+                    self.report("已到列表底部，停住等最下面的集结")
+                    return
+            self.stop.wait(POLL_SECONDS)
+        self.report("这一轮向下滚动已停止，留在当前最后一屏")
 
     def return_to_world(self):
         self.await_page(lambda raw, image: self.read(image, war_page), "核对联盟战争集结列表", seconds=3)

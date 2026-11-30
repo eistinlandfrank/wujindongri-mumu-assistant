@@ -456,12 +456,12 @@ class OwnBearRally:
         if self.split_queue(first_image) or self.split_queue(second_image):
             # A live special section belongs to the owned rally. Let it clear
             # independently of the ordinary march count.
-            self.next_check = now + 4
+            self.next_check = now + 15
             return
         first_proof = self._world_queue(first_raw)
         second_proof = self._world_queue(second_raw)
         if not first_proof or not second_proof:
-            self.next_check = now + 4
+            self.next_check = now + 15
             return
         if (first_proof[0].used, first_proof[0].total) != (second_proof[0].used, second_proof[0].total):
             self.next_check = now + 1
