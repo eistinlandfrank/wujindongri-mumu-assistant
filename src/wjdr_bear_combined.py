@@ -569,3 +569,6 @@ class OwnBearRally:
         self._next_arrival = None
         self._last_opened_due = due
         return due
+
+    def clear_arrival(self):
+        self._next_arrival = None

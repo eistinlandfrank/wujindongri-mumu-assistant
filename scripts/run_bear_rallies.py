@@ -351,6 +351,15 @@ class RatioBearFlow(WarBearFlow):
         next_scroll = 0.0
         toward_bottom = True
         board_after = 0.0
+
+        def check_world():
+            nonlocal board_after
+            amount, limit = self.queue()
+            if self.own is not None and (not limit or amount < limit):
+                self.own.clear_arrival()
+                board_after = 0.0
+            return amount, limit
+
         while not self.input_stopped():
             wave = wave_at()
             if wave != current_wave:
@@ -362,14 +371,14 @@ class RatioBearFlow(WarBearFlow):
                     self.return_to_world()
                     at_war = False
                 self.own.open_if_due()
-                used, total = self.queue()
+                used, total = check_world()
             if total and used >= total:
                 if self.own is not None and (due := self.own.expired_arrival()) is not None:
                     used = total - 1
                     board_after = due + 20
                     self.report("最早倒计时已归零，先看集结，留出至多 20 秒行军时间")
                 else:
-                    used, total = self.queue()
+                    used, total = check_world()
                     if total and used >= total and self.own is not None:
                         self.own.wait_for_arrival()
                         continue
@@ -404,7 +413,9 @@ class RatioBearFlow(WarBearFlow):
                         if self.own is None or not total or used >= total:
                             self.return_to_world()
                             at_war = False
-                            used, total = self.queue()
+                            if self.own is not None:
+                                self.own.clear_arrival()
+                            used, total = check_world()
                             self.report(f"野外行军 {capacity_text()}")
                             if total and used >= total:
                                 self.report("队列已满，在野外等待回兵")
