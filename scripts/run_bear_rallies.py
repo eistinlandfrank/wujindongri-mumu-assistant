@@ -100,8 +100,13 @@ class RatioBearFlow(WarBearFlow):
 
     def ratio_dialog(self, image):
         def check(current, items):
-            if not (_in(items, "比例分配", 270, 475, 300, 394)
-                    and _in(items, "射手", 145, 270, 780, 881)):
+            if not _in(items, "比例分配", 270, 475, 300, 394):
+                return None
+            other_controls = (_in(items, "盾兵", 145, 270, 480, 560)
+                              and _in(items, "矛兵", 145, 270, 640, 724)
+                              and any("默认使用当前比例分配" in row.text
+                                      and 110 <= row.x <= 282 and 938 <= row.y <= 1022 for row in items))
+            if not (_in(items, "射手", 145, 270, 780, 881) or other_controls):
                 return None
             return _in(items, "确定", 315, 470, 1020, 1110)
 
