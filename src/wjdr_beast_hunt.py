@@ -412,17 +412,17 @@ def compact_marching_icon():
         return np.asarray(image.convert('L'))
 
 
-def read_compact_marching_rows(image):
-    """Reviewed green marching glyph + same-row timer, not green bar colour.
+def read_compact_marching_rows(image, *, include_joined=False):
+    """Read the marching glyph and timer. Bear may request blue rows too.
 
     Coordinates replace the rally title during marching. Ownership is only
     usable by a controller with an already correlated self-rally proof.
     """
     frame = _compact_queue_frame(image, content_viewport(image))
-    return _read_compact_marching_rows(image, np.asarray(frame))
+    return _read_compact_marching_rows(image, np.asarray(frame), include_joined=include_joined)
 
 
-def _read_compact_marching_rows(image, rgb):
+def _read_compact_marching_rows(image, rgb, *, include_joined=False):
     roi=rgb[390:1400,:140]
     scores=cv2.matchTemplate(white_mask(roi),compact_marching_icon(),cv2.TM_CCOEFF_NORMED)
     rows=[]
@@ -436,9 +436,10 @@ def _read_compact_marching_rows(image, rgb):
         circle=(xx-38)**2+(yy-37)**2<28**2
         colored=circle&(hsv[:,:,1]>110)&(hsv[:,:,2]>100)
         green=((hsv[:,:,0]>=35)&(hsv[:,:,0]<=85))[colored].mean() if colored.any() else 0
+        blue=((hsv[:,:,0]>=95)&(hsv[:,:,0]<=125))[colored].mean() if include_joined and colored.any() else 0
         # Large white marching glyph covers most of the circle; classify its
         # remaining saturated fill, requiring substantial coloured coverage.
-        if colored.sum()/circle.sum()>.15 and green>.95:
+        if colored.sum()/circle.sum()>.15 and (green>.95 or blue>.95):
             # Glyph top is reference y503 in the reviewed frame; timer y540.
             timer=Image.fromarray(rgb[390+y+37:390+y+88, x+80:min(x+370,520)])
             comps=_daily_white_numeric_components(timer)
@@ -450,7 +451,8 @@ def _read_compact_marching_rows(image, rgb):
                 if hh<24 and mm<60 and ss<60:
                     seconds=hh*3600+mm*60+ss
             if seconds is not None:
-                rows.append(CompactRallyRow('own',map_content_point((x+38,390+y+37),BUILTIN_DAILY_TASK_REFERENCE_SIZE,image),seconds,'marching'))
+                owner = 'own' if green>.95 else 'joined'
+                rows.append(CompactRallyRow(owner,map_content_point((x+38,390+y+37),BUILTIN_DAILY_TASK_REFERENCE_SIZE,image),seconds,'marching'))
         scores[max(0,y-50):y+90,:]=-1
     return tuple(rows)
 

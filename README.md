@@ -39,6 +39,14 @@ python scripts/run_bear_rallies.py --account "实例 A" --account "实例 B"
 
 默认活动在北京时间 21:00 结束，20:55 停止派兵。可用 `--event-end HH:MM` 指定当场结束时间。加 `--status` 只查看账号状态。按 **Ctrl+C** 停止脚本。
 
+自开再补队时，用 `--mumu-index` 选实例，通过 `--own-formation` 指定游戏里已保存的编组名。至少提供 7 个不同的 `--captain`，首次可加 `--save-config` 保存到本账号。之后在熊坑开放时，从城镇或野外运行 `--combined`。以下是 21:35 结束的场次示例。
+
+```powershell
+python scripts/run_bear_rallies.py --mumu-index 2 --combined --event-end 21:35
+```
+
+脚本从「联盟 → 联盟领地 → 特殊建筑」定位狩猎陷阱，选择 5 分钟并通过 OCR 核对自开编组。自发集结单独记账。补队时留在联盟战争列表，按已提交的出征计数，满队时回野外核对。最早一队的倒计时归零就回红色集结列表准备补位，出征给行军留出至多 20 秒。本场结束前 5 分钟停止派兵。
+
 ### 编译便携版
 
 编译便携版需要 PyInstaller 和 Windows .NET Framework 的 C# 编译器。在仓库目录执行以下命令。

@@ -341,6 +341,20 @@ def troop_limit_dialog(image, items):
     return button.point if button else None
 
 
+def selected_soldiers(raw, items):
+    capacity = read_daily_gather_formation_capacity(raw)
+    if capacity and capacity.selected_troops > 0:
+        return capacity.selected_troops
+    for row in items:
+        if 55 <= row.x <= 125 and 199 <= row.y <= 229 and row.right <= 361:
+            match = re.search(r"(\d[\d,]*)/(\d[\d,]*)", row.text)
+            if match:
+                selected, limit = (int(value.replace(",", "")) for value in match.groups())
+                if 0 < selected <= limit <= 5_000_000:
+                    return selected
+    return None
+
+
 class BearFlow:
     def __init__(self, target, stop, ocr, settings, path, report):
         self.target = target
