@@ -36,6 +36,7 @@ from wjdr_backend import (
     resource_path,
 )
 from wjdr_ui_appearance import APPEARANCE_MODES, THEMES, ApplicationAppearance
+from wjdr_banquet_ui import BanquetUI
 from wjdr_stable_update_ui import StableUpdateCard
 from wjdr_ui_components import (
     Card,
@@ -59,10 +60,11 @@ PAGE_HEADERS = (
     ("备战积分", "采集榜单、保存快照并对比积分"),
     ("堡垒跑联盟", "配置跑盟路线与本站操作"),
     ("打熊", "逐屏扫描联盟战争，加入指定队长的巨熊集结"),
+    ("盛宴殿堂", "有红点就赴宴，持续监看到宴会倒计时结束"),
 )
 NAV_SECTIONS = (
     ("", (0,)),
-    ("自动化", (4, 11, 3, 1, 2, 10)),
+    ("自动化", (4, 11, 3, 12, 1, 2, 10)),
     ("任务管理", (5, 9, 6)),
     ("排查与帮助", (7, 8)),
 )
@@ -84,7 +86,7 @@ def _appearance_icon(shape: str, color: str) -> QIcon:
     return QIcon(pixmap)
 
 
-class FrontendLayout:
+class FrontendLayout(BanquetUI):
     def _build_ui(self) -> None:
         self.appearance = ApplicationAppearance.current()
         root = QWidget()
@@ -237,6 +239,7 @@ class FrontendLayout:
         self.stack.addWidget(self._build_scoreboard_page())
         self.stack.addWidget(self._build_fortress_page())
         self.stack.addWidget(self._build_bear_page())
+        self.stack.addWidget(self._build_banquet_page())
         # Every page remains accessible on short/high-DPI displays. Never let
         # a long status or title silently enlarge the native window.
         for label in main.findChildren(QLabel) + self.stack.findChildren(QLabel):

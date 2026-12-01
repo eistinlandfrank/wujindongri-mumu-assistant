@@ -29,7 +29,9 @@ python src/wjdr_mumu_assistant_qt.py
 
 ### 盛宴殿堂自动赴宴
 
-在 MuMu 打开游戏并进入能看到宴席图标的野外画面。用多开器编号替换下方的 `2`。
+在 MuMu 助手左侧点「盛宴殿堂」，选中账号并进入能看到宴席图标的野外画面，再点「开始赴宴」。页面显示出征次数、运行记录及通过 OCR 读取的倒计时。数字短暂被遮挡时，页面基于上次读数标注「估算」。
+
+也可使用命令行启动。用多开器编号替换下方的 `2`。
 
 ```powershell
 python -B -X utf8 scripts/run_banquet.py --index 2
