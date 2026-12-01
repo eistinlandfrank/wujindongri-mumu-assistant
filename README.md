@@ -27,6 +27,16 @@ python src/wjdr_mumu_assistant_qt.py
 
 在源码启动命令后加 `--device <ADB序列号>` 可指定在线实例。查找实现可参考[代码模块索引](docs/code-map.md)。识图命令见[快速识图工具](docs/fast-vision.md)。
 
+### 盛宴殿堂自动赴宴
+
+在 MuMu 打开游戏并进入能看到宴席图标的野外画面。用多开器编号替换下方的 `2`。
+
+```powershell
+python -B -X utf8 scripts/run_banquet.py --index 2
+```
+
+脚本连续确认宴席红点后点击一次，等餐桌出现再点击「用餐」，并检查特殊行军或「已用餐」回执。下一轮等红点消失后再出现。按 `Ctrl+C` 停止。加 `--once` 确认一趟后退出，加 `--observe` 只读当前红点状态。
+
 ### 巨熊集结自动补队
 
 在活动开始后运行以下命令，将实例名换成 MuMu 多开器中的名称。可重复传入 `--account` 同时运行多个已登录的账号。
