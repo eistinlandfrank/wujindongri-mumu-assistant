@@ -20,12 +20,15 @@ sys.path.insert(0, str(SOURCE))
 from wjdr_backend import (AdbError, CONFIG_DIR, GAME_PACKAGE, DeviceLease,
                           MuMuADB, content_viewport, map_content_point)
 from wjdr_beast_supervision import verify_bound_identity
+from wjdr_daily_timer import consistent_countdown, parse_countdown_text
+from wjdr_fortress_ocr import _local_chinese_line
 
 
 REFERENCE = (648, 1152)
 ICON_POINT = (502, 946)
 MEAL_POINT = (416, 960)
 POLL = 0.15
+TIMER_END_GRACE = 4
 TEMPLATES = ("world", "icon", "icon_no_badge", "possible_rewards", "meal_log",
              "meal_button", "special_march", "meal_finished")
 
@@ -86,6 +89,19 @@ class BanquetVision:
     def meal_finished(self, pixels):
         return self.match(pixels, "meal_finished", (298, 574, 354, 608), .91)
 
+    def countdown(self, pixels):
+        reader = _local_chinese_line()
+        if reader is None:
+            raise RuntimeError("无法加载本地 OCR，不能确认宴会倒计时")
+        text, confidence = reader.recognize(Image.fromarray(pixels[963:985, 461:543]))
+        if confidence < .95 or not re.fullmatch(r"[0-9]{2}:[0-9]{2}:[0-9]{2}", text):
+            return None
+        return parse_countdown_text(text)
+
+
+def format_seconds(seconds):
+    return f"{seconds // 3600:02}:{seconds // 60 % 60:02}:{seconds % 60:02}"
+
 
 def confirm(capture, vision, predicate, seconds):
     """Only consecutive fresh IPC observations can advance to the next step."""
@@ -128,33 +144,56 @@ def dispatch(capture, vision, tap, frame, pending):
 
 def watch(capture, vision, tap, pending, *, observe=False, once=False):
     if observe:
-        state = vision.badge(vision.pixels(capture()))
+        pixels = vision.pixels(capture())
+        state = vision.badge(pixels)
         print({True: "宴席有红点", False: "宴席暂无红点", None: "未确认野外宴席入口"}[state])
+        if state is not None and (seconds := vision.countdown(pixels)) is not None:
+            print(f"宴会剩余 {format_seconds(seconds)}")
         return
 
-    last_seen = time.monotonic()
-    previous = None
-    armed = True
+    deadline_to_find_timer = time.monotonic() + 6
+    previous_badge = None
+    previous_timer = None
+    due_at = None
+    waiting = False
     print("正在监看宴席红点，按 Ctrl+C 停止。", flush=True)
     while True:
         frame = capture()
-        state = vision.badge(vision.pixels(frame))
-        if state is None:
-            if time.monotonic() - last_seen >= 6:
-                print("未看到野外宴席入口，结束监看。", flush=True)
-                return
-        else:
-            last_seen = time.monotonic()
-            if state is False and previous is False:
-                armed = True
-            elif armed and state is True and previous is True:
+        now = time.monotonic()
+        pixels = vision.pixels(frame)
+        badge = vision.badge(pixels)
+        seconds = vision.countdown(pixels) if badge is not None else None
+        if seconds is not None and previous_timer is not None:
+            first, first_at = previous_timer
+            reading = consistent_countdown(first, seconds, first_at, now)
+            if reading is not None:
+                if seconds == 0:
+                    print("宴会倒计时结束。", flush=True)
+                    return
+                if due_at is None:
+                    print(f"已确认宴会剩余 {format_seconds(seconds)}。", flush=True)
+                due_at = reading.due_at
+        previous_timer = (seconds, now) if seconds is not None else None
+
+        if due_at is None:
+            if now >= deadline_to_find_timer:
+                raise RuntimeError("未能确认宴会倒计时，请在野外显示宴席图标后运行")
+        elif seconds is None and now >= due_at + TIMER_END_GRACE:
+            print("已到宴会倒计时结束时间，倒计时不可见。", flush=True)
+            return
+        elif now < due_at and badge is previous_badge:
+            if badge and seconds:
+                print("有宴席红点，正在打开餐桌。", flush=True)
                 dispatch(capture, vision, tap, frame, pending)
                 if once:
                     return
-                armed = False
-                state = None
-                last_seen = time.monotonic()
-        previous = state
+                waiting = False
+                badge = None
+                previous_timer = None
+            elif badge is False and not waiting:
+                print("当前没有宴席红点，继续监看到宴会结束。", flush=True)
+                waiting = True
+        previous_badge = badge
         time.sleep(POLL)
 
 
