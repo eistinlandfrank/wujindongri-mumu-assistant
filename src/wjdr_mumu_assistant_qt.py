@@ -4285,7 +4285,8 @@ class MainWindow(FrontendLayout, ScoreboardUI, ScheduleUI, FortressUI, BearUI, Q
 
         self._start_worker(target.device, job)
 
-    def _start_worker(self, device: str, callback: Callable[[], None], *, expected_identity: str | None = None) -> None:
+    def _start_worker(self, device: str, callback: Callable[[], None], *,
+                      expected_identity: str | None = None, running_text: str = "运行中") -> None:
         scheduled = getattr(self, "_launching_schedule", None)
         def schedule_state(state: str, note: str) -> bool:
             if not scheduled:
@@ -4325,7 +4326,7 @@ class MainWindow(FrontendLayout, ScoreboardUI, ScheduleUI, FortressUI, BearUI, Q
                     return
                 if not schedule_state("running", "已核验手机并取得独占权限；仅触发一次"):
                     return
-                self.signals.running.emit(True, "运行中")
+                self.signals.running.emit(True, running_text)
                 callback()
             except InterruptedError:
                 self.log("任务已取消；未重试或重放后续输入。")

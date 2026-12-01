@@ -123,22 +123,6 @@ def confirm(capture, vision, predicate, seconds, *, wait=_wait):
     return None
 
 
-def read_live_countdown(capture, vision):
-    """Read the on-screen clock twice without sending game input."""
-    readings = []
-    times = []
-    for index in range(2):
-        pixels = vision.pixels(capture())
-        times.append(time.monotonic())
-        if vision.badge(pixels) is None:
-            return None
-        readings.append(vision.countdown(pixels))
-        if index == 0:
-            time.sleep(POLL)
-    reading = consistent_countdown(*readings, *times)
-    return reading.seconds if reading is not None else None
-
-
 def dispatch(capture, vision, tap, frame, pending, *, report=console, wait=_wait):
     tap(frame, ICON_POINT)
     card = confirm(capture, vision, vision.meal_card, 5, wait=wait)
