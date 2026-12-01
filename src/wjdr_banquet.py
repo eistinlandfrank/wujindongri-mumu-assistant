@@ -8,7 +8,7 @@ import time
 
 import cv2
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageOps
 
 from wjdr_backend import CONFIG_DIR, GAME_PACKAGE, content_viewport, map_content_point, resource_path
 from wjdr_daily_timer import consistent_countdown, parse_countdown_text
@@ -80,14 +80,37 @@ class BanquetVision:
     def meal_finished(self, pixels):
         return self.match(pixels, "meal_finished", (298, 574, 354, 608), .91)
 
-    def countdown(self, pixels):
+    def countdown(self, pixels, frame=None):
         reader = _local_chinese_line()
         if reader is None:
             raise RuntimeError("无法加载本地 OCR，不能确认宴会倒计时")
         text, confidence = reader.recognize(Image.fromarray(pixels[963:985, 461:543]))
-        if confidence < .95 or not re.fullmatch(r"[0-9]{2}:[0-9]{2}:[0-9]{2}", text):
-            return None
-        return parse_countdown_text(text)
+        if confidence >= .95 and re.fullmatch(r"[0-9]{2}:[0-9]{2}:[0-9]{2}", text):
+            return parse_countdown_text(text)
+
+        # Use a tighter native-resolution luminance crop when the shortcut
+        # overlaps the clock. Restore one separator without changing any digit.
+        readings = set()
+        for left, top, right, bottom, padded in (
+            (461, 963, 543, 985, False), (460, 964, 544, 982, False), (465, 966, 544, 981, True),
+        ):
+            if frame is None:
+                crop = Image.fromarray(pixels[top:bottom, left:right])
+            else:
+                box = (*map_content_point((left, top), REFERENCE, frame),
+                       *map_content_point((right, bottom), REFERENCE, frame))
+                crop = frame.crop(box)
+            gray = ImageOps.grayscale(crop)
+            if padded:
+                gray = ImageOps.expand(gray, border=(0, 4, 0, 3), fill=150)
+            text, confidence = reader.recognize(gray)
+            if confidence < .90 or ":" not in text or not re.fullmatch(r"[0-9]{2}:?[0-9]{2}:?[0-9]{2}", text):
+                continue
+            digits = text.replace(":", "")
+            seconds = parse_countdown_text(f"{digits[:2]}:{digits[2:4]}:{digits[4:]}")
+            if seconds is not None:
+                readings.add(seconds)
+        return next(iter(readings)) if len(readings) == 1 else None
 
 
 def format_seconds(seconds):
@@ -152,10 +175,11 @@ def dispatch(capture, vision, tap, frame, pending, *, report=console, wait=_wait
 def watch(capture, vision, tap, pending, *, observe=False, once=False, report=console,
           wait=_wait, on_countdown=None):
     if observe:
-        pixels = vision.pixels(capture())
+        frame = capture()
+        pixels = vision.pixels(frame)
         state = vision.badge(pixels)
         report({True: "宴席有红点", False: "宴席暂无红点", None: "未确认野外宴席入口"}[state])
-        if state is not None and (seconds := vision.countdown(pixels)) is not None:
+        if state is not None and (seconds := vision.countdown(pixels, frame)) is not None:
             report(f"宴会剩余 {format_seconds(seconds)}")
         return
 
@@ -171,7 +195,7 @@ def watch(capture, vision, tap, pending, *, observe=False, once=False, report=co
         now = time.monotonic()
         pixels = vision.pixels(frame)
         badge = vision.badge(pixels)
-        seconds = vision.countdown(pixels) if badge is not None else None
+        seconds = vision.countdown(pixels, frame) if badge is not None else None
         if seconds is not None and previous_timer is not None:
             first, first_at = previous_timer
             reading = consistent_countdown(first, seconds, first_at, now)
@@ -198,7 +222,9 @@ def watch(capture, vision, tap, pending, *, observe=False, once=False, report=co
             report("已到宴会倒计时结束时间，倒计时不可见。")
             return
         elif now < due_at and badge is previous_badge:
-            if badge and seconds:
+            # A verified running banquet stays active through a hidden clock.
+            # Still require the fresh two-frame icon and red badge proof above.
+            if badge and seconds != 0:
                 report("有宴席红点，正在打开餐桌。")
                 if on_countdown is not None:
                     on_countdown(None)
