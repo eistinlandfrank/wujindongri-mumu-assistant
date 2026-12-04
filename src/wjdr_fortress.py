@@ -465,6 +465,19 @@ def is_game_root(lines: list[dict]) -> bool:
     )) >= 3
 
 
+def with_game_navigation(image, lines, ocr):
+    if is_game_root(lines):
+        return lines
+    left, top, right, bottom = 4, 1139, 662, 1194
+    nav = image.crop((left, top, right, bottom)).resize((1316, 110), Image.Resampling.LANCZOS)
+    local = []
+    for line in ocr(nav):
+        words = [{**word, "x": left + word["x"] / 2, "y": top + word["y"] / 2,
+                  "width": word["width"] / 2, "height": word["height"] / 2} for word in line["words"]]
+        local.append({**line, "words": words})
+    return [*lines, *local] if is_game_root(local) else lines
+
+
 def root_entry(image: Image.Image, lines: list[dict], entry: str) -> tuple[int, int] | None:
     if not is_game_root(lines):
         return None
@@ -686,27 +699,34 @@ def rally_war_page(image, lines, tab="集结") -> bool:
     return tabs_visible and _detail_title_visible(image.resize((WAR_WIDTH, round(WAR_WIDTH * 1196 / 673))))
 
 
-def _march_seconds(texts):
-    clocks = [match.groups() for text in texts
-              if (match := re.fullmatch(r"行军中:([0-9]{1,2}):([0-5][0-9]):([0-5][0-9])", text))]
+def solo_war_badge_visible(image) -> bool:
+    badge = np.asarray(image.crop((406, 80, 437, 113)), dtype=np.int16)
+    red, green, blue = badge.transpose(2, 0, 1)
+    return np.count_nonzero((red > 150) & (red - green > 75) & (red - blue > 60)) >= 24
+
+
+def _march_seconds(texts, phase="行军中"):
+    # OCR can split the status and clock into two lines on the same card.
+    text = "".join(compact(part) for part in texts)
+    clocks = re.findall(rf"{phase}:?([0-9]{{1,2}}):([0-5][0-9]):([0-5][0-9])(?![0-9:])", text)
     if len(clocks) != 1:
         return None
     hours, minutes, seconds = map(int, clocks[0])
     return hours * 3600 + minutes * 60 + seconds
 
 
-def _verified_march_seconds(image, box, lines, ocr):
-    timer = _march_seconds(lines)
+def _verified_march_seconds(image, box, lines, ocr, phase="行军中"):
+    timer = _march_seconds(lines, phase)
     crop = image.crop(box)
     local = embedded_text(ocr, crop)
     if local:
-        alternate = _march_seconds([compact(local)])
+        alternate = _march_seconds([local], phase)
         if alternate is not None:
             return alternate if timer is None or alternate == timer else None
     if timer is not None:
         return timer
     enlarged = crop.resize((crop.width * 2, crop.height * 2))
-    return _march_seconds(["".join(compact(item["text"]) for item in ocr(enlarged))])
+    return _march_seconds([item["text"] for item in ocr(enlarged)], phase)
 
 
 def _solo_fortress_marches(image, lines, ocr):
@@ -726,7 +746,7 @@ def _solo_fortress_marches(image, lines, ocr):
     return tuple(sorted(marches))
 
 
-def fortress_marches(image, lines, ocr, *, tab="集结") -> tuple[tuple[str, int], ...] | None:
+def fortress_marches(image, lines, ocr, *, tab="集结", phase="行军中") -> tuple[tuple[str, int], ...] | None:
     """Read named fortress and stronghold marches on the verified rally page."""
     if not rally_war_page(image, lines, tab):
         return None
@@ -764,10 +784,11 @@ def fortress_marches(image, lines, ocr, *, tab="集结") -> tuple[tuple[str, int
             continue
         timer_box = (415, max(162, y - 15), 646, y + 33)
         timer_texts = _text_in(lines, timer_box)
-        if any(text.startswith("集结中") for text in timer_texts):
+        other_phase = "行军中" if phase == "集结中" else "集结中"
+        if any(text.startswith(other_phase) for text in timer_texts):
             continue
 
-        seconds = _verified_march_seconds(image, timer_box, timer_texts, ocr)
+        seconds = _verified_march_seconds(image, timer_box, timer_texts, ocr, phase)
         if seconds is None:
             incomplete = True
             continue
@@ -915,7 +936,7 @@ def read_unique_fortress(image, lines, ocr) -> int | None:
     return _target_number(forts[0], ocr) if len(forts) == 1 and forts[0].sum() >= 10 else None
 
 
-def read_registered_targets(image, lines, ocr) -> tuple[tuple[str, int], ...] | None:
+def read_registered_count(image, lines, ocr) -> int | None:
     if not is_fortress_activity(lines):
         return None
     box = (277, 782, 397, 814)
@@ -934,6 +955,11 @@ def read_registered_targets(image, lines, ocr) -> tuple[tuple[str, int], ...] | 
             count = _registered_count(labels)
             if count is not None:
                 break
+    return count
+
+
+def read_registered_targets(image, lines, ocr) -> tuple[tuple[str, int], ...] | None:
+    count = read_registered_count(image, lines, ocr)
     if count is None or not 1 <= count <= len(TARGET_CARD_LEFTS):
         return None
     targets = []
@@ -951,6 +977,25 @@ def read_registered_targets(image, lines, ocr) -> tuple[tuple[str, int], ...] | 
             return None
         targets.append((kind, number))
     return tuple(targets)
+
+
+def explicit_overflow_matches(image, lines, ocr, required) -> bool:
+    # The fourth card is clipped, but its number is still visible at the right edge.
+    count = len(TARGET_CARD_LEFTS) + 1
+    if len(required) != count or read_registered_count(image, lines, ocr) != count:
+        return False
+    visible = set()
+    for left in TARGET_CARD_LEFTS:
+        kind = _target_kind(image, left)
+        digits = _card_number_mask(image, left)
+        if kind is None or digits.sum() < 10:
+            return False
+        visible.add((kind, _target_number(digits, ocr)))
+    if len(visible) != count - 1 or not visible < required:
+        return False
+    _, expected_number = next(iter(required - visible))
+    digits = _card_number_mask(image, 606)
+    return digits.sum() >= 10 and _target_number(digits, ocr) == expected_number
 
 
 def _registered_count(labels: list[str]) -> int | None:
@@ -1494,6 +1539,8 @@ def prepare_alliance_route(target, ocr, stop_event, tag: str, *, leave_current: 
         if is_alliance_settings(lines):
             return ("management", None)
         if is_game_root(lines):
+            return ("root", None)
+        if is_game_root(with_game_navigation(image, lines, ocr)):
             return ("root", None)
         return None
 
@@ -2325,7 +2372,10 @@ def open_game_screen(target, ocr, stop_event, entry: str) -> tuple[Image.Image, 
             raise InterruptedError()
         frame = target.screenshot(timeout=6)
         image = normalize_frame(frame)
-        return frame, image, ocr(image)
+        lines = ocr(image)
+        if not (is_regular_activity(lines) or is_mail_list(lines)):
+            lines = with_game_navigation(image, lines, ocr)
+        return frame, image, lines
 
     def tap(frame, point):
         if stop_event.is_set() or not target.foreground_is_game():
@@ -2345,6 +2395,26 @@ def open_game_screen(target, ocr, stop_event, entry: str) -> tuple[Image.Image, 
         raise PageNotVerified("页面未按预期切换")
 
     frame, image, lines = read()
+    if entry == "activity" and is_mail_list(lines):
+        frame, image, lines = read()
+        if not is_mail_list(lines):
+            raise PageNotVerified("联盟邮件页面发生变化")
+        tap(frame, (636, 36))
+        try:
+            frame, image, lines = await_page(is_game_root)
+        except PageNotVerified:
+            def destination(fresh, rows):
+                if is_mail_list(rows):
+                    return "mail"
+                if is_game_root(with_game_navigation(fresh, rows, ocr)):
+                    return "root"
+                return None
+
+            frame, visible = _wait_alliance_page(target, ocr, stop_event, destination,
+                                                 "无法确认邮件页是否已退出")
+            if visible == "mail":
+                tap_verified_transition(target, stop_event, frame, (37, 36))
+            frame, image, lines = await_page(is_game_root)
     if entry == "mail" and is_regular_activity(lines):
         frame, image, lines = read()
         if not is_regular_activity(lines):

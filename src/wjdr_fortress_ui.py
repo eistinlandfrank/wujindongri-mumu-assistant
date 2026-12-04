@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import time
@@ -44,6 +44,46 @@ def appointment_summary(jobs):
     return f"堡垒预约（北京时间）\n{rows}"
 
 
+def march_forecast_summary(run):
+    if not run:
+        return ""
+    forecasts = sorted({(fortress.parse_stamp(row["arrival"]), tag, row["target"], row["tab"])
+                        for key in ("march_forecast", "march_timing_history")
+                        for tag, entries in run.get(key, {}).items() for row in entries})
+    receipts = [(tag, receipt, fortress.victory_stamp(receipt))
+                for tag, entries in run.get("mail", {}).items()
+                for receipt, state in entries.items() if state == "claimed"]
+    tolerance = timedelta(seconds=fortress.RECOVERY_SECONDS) + fortress.MARCH_TIME_TOLERANCE
+    proposed = {}
+    for tag, receipt, stamp in receipts:
+        candidates = [row for row in forecasts if row[1] == tag and abs(row[0] - stamp) <= tolerance]
+        if len(candidates) == 1:
+            proposed.setdefault(candidates[0], []).append((tag, receipt, stamp))
+
+    rows = []
+    matched = set()
+    for arrival, tag, target, tab in forecasts:
+        verified = proposed.get((arrival, tag, target, tab), [])
+        if len(verified) == 1:
+            matched.add(verified[0])
+            stamp = verified[0][2]
+            rows.append((stamp, tag, target, f"胜利邮件 {stamp:%H:%M:%S} 已领取", "钥匙时间"))
+        else:
+            rows.append((arrival, tag, target, f"{tab}预计 {arrival:%H:%M:%S} 到达", "钥匙预计"))
+    for tag, receipt, stamp in receipts:
+        if (tag, receipt, stamp) not in matched:
+            rows.append((stamp, tag, "目标待核对", f"胜利邮件 {stamp:%H:%M:%S} 已领取", "钥匙时间"))
+
+    lines = []
+    for stamp, tag, target, detail, key_label in sorted(rows):
+        line = f"[{tag}] {target} · {detail}"
+        if run.get("take_keys", True):
+            due = stamp + fortress.KEY_MAIL_DELAY
+            line += f" · {key_label} {due:%H:%M:%S}"
+        lines.append(line)
+    return "\n".join(lines)
+
+
 class FortressUI:
     def _build_fortress_page(self) -> QWidget:
         scroll = QScrollArea()
@@ -77,6 +117,12 @@ class FortressUI:
         self.fortress_notice.setTextFormat(Qt.TextFormat.PlainText)
         layout.addWidget(self.fortress_progress)
         layout.addWidget(self.fortress_notice)
+        self.fortress_forecast = QLabel()
+        self.fortress_forecast.setAccessibleDescription("行军和钥匙时间")
+        self.fortress_forecast.setWordWrap(True)
+        self.fortress_forecast.setTextFormat(Qt.TextFormat.PlainText)
+        self.fortress_forecast.hide()
+        layout.addWidget(self.fortress_forecast)
         self.fortress_appointments = self._fortress_appointment_list()
         layout.addWidget(self.fortress_appointments)
 
@@ -583,6 +629,10 @@ class FortressUI:
             self._fortress_preview = preview
             if shown := preview or run:
                 self._fortress_show_route(shown)
+        forecasts = march_forecast_summary(preview or run)
+        if self.fortress_forecast.text() != forecasts:
+            self.fortress_forecast.setText(forecasts)
+        self.fortress_forecast.setVisible(bool(forecasts))
         ready = bool(self.fortress_identity and not busy and preview is None)
         self.fortress_history_button.setEnabled(bool(self.fortress_identity))
         for widget in (self.fortress_table, self.fortress_round_date, *self.fortress_round_time,
@@ -729,7 +779,10 @@ class FortressUI:
         if updated and (not self.fortress_run or updated["round_start"] != self.fortress_run["round_start"]):
             self._fortress_show_route(updated)
         self.fortress_run = updated
-        self.fortress_notice.setText(message or "已停止，请核对当前游戏状态。")
+        if message and message in march_forecast_summary(updated).splitlines():
+            self.fortress_notice.clear()
+        else:
+            self.fortress_notice.setText(message or "已停止，请核对当前游戏状态。")
         self._fortress_refresh()
         if message:
             self.log(f"堡垒跑联盟 · {message}")
