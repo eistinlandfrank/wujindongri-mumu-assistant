@@ -391,9 +391,15 @@ def _switch_war_tab(target, ocr, stop_event, frame, next_tab):
                                               timeout=max(0, deadline - monotonic()))
 
 
-def _clipped_rally(lines):
-    at_bottom = fortress._text_in(lines, (410, 835, 646, 1058))
-    return any(text.startswith(("行军中", "集结中")) for text in at_bottom)
+def _rally_timers_visible(lines):
+    states = fortress._text_in(lines, (410, 163, 646, 1058))
+    return any(text.startswith(("行军中", "集结中")) for text in states)
+
+
+def _rally_target_clipped_at_top(lines, missing):
+    # An intact card starts at y >= 164 and puts the target name well below it.
+    names = fortress._text_in(lines, (36, 150, 190, 350))
+    return any(fortress._control_mail_target(name) in missing for name in names)
 
 
 def _scroll_war_list(target, stop_event, frame, *, up=True, wide=False):
@@ -419,11 +425,11 @@ def read_march_arrivals(target, ocr, stop_event, station, until, *, decide=None,
     previous = ()
     previous_rallies = {}
     page_seen = monotonic()
-    search_needed = False
-    search_step = 0
+    searching = False
     next_sweep = monotonic() + WAR_SWEEP_SECONDS
     sweep_up = True
     last_rallies = {}
+    gathering_seen = set()
     completed = False
     badge_reader = ThreadPoolExecutor(max_workers=1, thread_name_prefix="fortress-solo-badge") if len(tabs) == 2 else None
     badge_handled = False
@@ -451,7 +457,6 @@ def read_march_arrivals(target, ocr, stop_event, station, until, *, decide=None,
                     _, selected = _switch_war_tab(target, ocr, stop_event, frame, "单人")
                     previous = ()
                     previous_rallies = {}
-                    search_needed = False
                     page_seen = monotonic()
                     next_switch = page_seen + 2
                     continue
@@ -491,32 +496,30 @@ def read_march_arrivals(target, ocr, stop_event, station, until, *, decide=None,
                         if prior is not None and abs(departure - prior) <= fortress.MARCH_TIME_TOLERANCE:
                             on_rally(name, min(departure, prior))
                 previous_rallies = active_rallies
+                gathering_seen.update(active_rallies)
                 visible.update(active_rallies)
                 last_rallies.update(confirmed)
                 matching = names_by_tab[selected]
-                missing = any(name not in visible and arrival > observed for name, arrival in last_rallies.items())
-                clipped = _clipped_rally(lines)
-                if len(matching) > 2:
-                    if (not matching <= visible and (visible or clipped or missing)
-                            and monotonic() >= next_sweep):
-                        _scroll_war_list(target, stop_event, frame, up=sweep_up, wide=len(matching) > 3)
-                        sweep_up = not sweep_up
-                        next_sweep = monotonic() + WAR_SWEEP_SECONDS
-                        previous = ()
-                        previous_rallies = {}
-                        stop_event.wait(0.12)
-                        continue
-                if matching <= visible:
-                    search_step = 0
-                need_search = len(matching) <= 2 and (missing or (not matching <= visible and (search_step == 1 or clipped)))
-                if need_search and search_needed and search_step < 2:
-                    _scroll_war_list(target, stop_event, frame, up=search_step == 0)
-                    search_step += 1
-                    search_needed = False
-                    next_switch = max(next_switch, monotonic() + 0.45)
+                missing = matching - visible
+                clipped_at_top = _rally_target_clipped_at_top(lines, missing)
+                tracked = bool(missing & gathering_seen) or any(
+                    last_rallies.get(name, observed) > observed for name in missing)
+                if not missing:
+                    searching = False
+                    sweep_up = True
+                    next_sweep = monotonic() + WAR_SWEEP_SECONDS
+                elif ((clipped_at_top or visible or tracked or _rally_timers_visible(lines))
+                      and monotonic() >= next_sweep):
+                    if clipped_at_top and not searching:
+                        sweep_up = False
+                    _scroll_war_list(target, stop_event, frame, up=sweep_up, wide=len(matching) > 3)
+                    sweep_up = not sweep_up
+                    searching = True
+                    next_sweep = monotonic() + WAR_SWEEP_SECONDS
+                    previous = ()
+                    previous_rallies = {}
                     stop_event.wait(0.12)
                     continue
-                search_needed = need_search
             inspect_other = len(tabs) == 2 and selected == "单人"
             if (selected not in tabs or inspect_other) and monotonic() >= next_switch:
                 next_tab = "单人" if selected == "集结" else "集结"
@@ -524,7 +527,6 @@ def read_march_arrivals(target, ocr, stop_event, station, until, *, decide=None,
                 _, selected = _switch_war_tab(target, ocr, stop_event, frame, next_tab)
                 previous = ()
                 previous_rallies = {}
-                search_needed = False
                 page_seen = monotonic()
                 next_switch = started_switch + 2
             else:
