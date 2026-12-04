@@ -35,6 +35,7 @@ SOLO_INTERVAL = timedelta(minutes=3)
 KEY_MAIL_DELAY = timedelta(minutes=30)
 KEY_MARCH_GAP = timedelta(seconds=20)
 KEY_RETURN_LEAD = timedelta(seconds=25)
+KEY_EXIT_PREPARATION = KEY_RETURN_LEAD + timedelta(seconds=25)
 KEY_RALLY_PRIORITY = timedelta(minutes=5)
 VICTORY_MAIL_LEAD = timedelta(seconds=15)
 MARCH_TIME_TOLERANCE = timedelta(seconds=2)
@@ -1113,7 +1114,7 @@ def _visible_registration_cards(image: Image.Image, ocr):
     return tuple(sorted(cards))
 
 
-def scan_registration_carousel(target, ocr, stop_event, count: int):
+def scan_registration_carousel(target, ocr, stop_event, count: int, *, notify=None):
     """Read a wide registration list with same-page confirmation after every swipe."""
     if not len(TARGET_CARD_LEFTS) < count <= 5:
         raise ValueError("报名卡片数量超出可扫描范围")
@@ -1139,6 +1140,9 @@ def scan_registration_carousel(target, ocr, stop_event, count: int):
                 raise InterruptedError()
             a = map_content_point((start, 915), REFERENCE, frame)
             b = map_content_point((end, 915), REFERENCE, frame)
+            if notify:
+                direction = "从左往右" if start < end else "向右未收齐，从右往左"
+                notify(f"堡垒报名卡片 · {direction}滑动")
             target.shell(["input", "swipe", *map(str, (*a, *b, 470))], timeout=5)
             if stop_event.wait(.32):
                 raise InterruptedError()
@@ -1289,13 +1293,25 @@ def is_empty_alliance_management(image, lines) -> bool:
     return bool(.20 < light_blue.mean() < .55)
 
 
-def can_confirm_alliance_exit(lines: list[dict]) -> bool:
-    return (
+def alliance_exit_countdown(lines: list[dict]) -> int | None:
+    if not (
         "退出联盟" in _text_in(lines, (250, 386, 450, 471))
         and any("失去联盟所有科技加成" in text for text in _text_in(lines, (137, 483, 595, 563)))
         and "取消" in _text_in(lines, (145, 688, 275, 756))
-        and "确定" in _text_in(lines, (410, 688, 565, 756))
-    )
+    ):
+        return None
+    buttons = _text_in(lines, (410, 688, 565, 756))
+    if buttons == ["确定"]:
+        return 0
+    if len(buttons) == 1 and (clock := re.fullmatch(r"确定\(([1-9][0-9]?)\)", buttons[0])):
+        seconds = int(clock[1])
+        return seconds if seconds <= 30 else None
+    return None
+
+
+
+def can_confirm_alliance_exit(lines: list[dict]) -> bool:
+    return alliance_exit_countdown(lines) == 0
 
 
 def can_confirm_inactive_alliance_join(lines: list[dict]) -> bool:
@@ -1756,13 +1772,6 @@ def _key_exit_frame(target, ocr, stop_event, frame, cutoff):
 def prepare_alliance_route(target, ocr, stop_event, tag: str, *, leave_current: bool, verified_root=None,
                            exit_cutoff=None, notify=None) -> bool:
     """Open the verified unaffiliated page, or confirm the account is already in this station."""
-    def navigation_picture(image):
-        if alliance_exit_in_frame(image):
-            return "management", None
-        if game_root_picture(image):
-            return "root", None
-        return None
-
     def state(image, lines):
         if is_alliance_relocation_prompt(lines):
             return ("relocation", None)
@@ -1784,13 +1793,30 @@ def prepare_alliance_route(target, ocr, stop_event, tag: str, *, leave_current: 
             return ("root", None)
         return None
 
-    def wait_for(predicate, error):
-        return _wait_alliance_page(target, ocr, stop_event, lambda _i, lines: predicate(lines), error)[0]
-
     def tap(frame, point):
         if stop_event.is_set() or not target.foreground_is_game():
             raise InterruptedError()
         tap_game_point(target, frame, point)
+
+    def open_alliance_from_root(frame, identify, error):
+        tap(frame, (498, 1138))
+        try:
+            return _wait_alliance_page(target, ocr, stop_event, identify, error)
+        except PageNotVerified:
+            def current_page(image, lines):
+                if joined := identify(image, lines):
+                    return joined
+                if is_game_root(with_game_navigation(image, lines, ocr)):
+                    return "root", None
+                return None
+
+            frame, result = _wait_alliance_page(
+                target, ocr, stop_event, current_page, "打开联盟后未重新核对当前位置",
+                identify_image=lambda image: ("root", None) if game_root_picture(image) else None)
+            if result[0] != "root":
+                return frame, result
+            tap(frame, (498, 1138))
+            return _wait_alliance_page(target, ocr, stop_event, identify, error)
 
     if verified_root is None:
         frame, (mode, current) = _wait_alliance_page(
@@ -1802,17 +1828,7 @@ def prepare_alliance_route(target, ocr, stop_event, tag: str, *, leave_current: 
             result = state(image, lines)
             return result if result and result[0] != "root" else None
 
-        tap(frame, (498, 1138))
-        try:
-            frame, (mode, current) = _wait_alliance_page(target, ocr, stop_event, entered, "联盟入口未确认")
-        except PageNotVerified:
-            frame, (mode, current) = _wait_alliance_page(
-                target, ocr, stop_event, state, "联盟入口超时，当前位置未重新核对",
-                identify_image=navigation_picture)
-            if mode == "root":
-                tap(frame, (498, 1138))
-                frame, (mode, current) = _wait_alliance_page(
-                    target, ocr, stop_event, entered, "再次打开联盟后未确认页面")
+        frame, (mode, current) = open_alliance_from_root(frame, entered, "联盟入口未确认")
     if mode == "relocation":
         tap_verified_transition(target, stop_event, frame, (622, 148))
         frame, (mode, current) = _wait_alliance_page(
@@ -1863,6 +1879,23 @@ def prepare_alliance_route(target, ocr, stop_event, tag: str, *, leave_current: 
     def exit_outcome(image, lines):
         return after_exit(image, lines) or (("confirmation", None) if can_confirm_alliance_exit(lines) else None)
 
+    def ready_to_leave():
+        error = "退盟确认页或确认按钮未就绪"
+
+        def countdown(_image, lines):
+            seconds = alliance_exit_countdown(lines)
+            return ("countdown", seconds) if seconds is not None else None
+
+        confirmed, read = _wait_alliance_page(target, ocr, stop_event, countdown, error)
+        if read[1] == 0:
+            return confirmed
+        timeout = read[1] + RECOVERY_SECONDS
+        if exit_cutoff is not None:
+            timeout = min(timeout, (exit_cutoff - datetime.now(SHANGHAI)).total_seconds())
+        return _wait_alliance_page(
+            target, ocr, stop_event, lambda _image, lines: can_confirm_alliance_exit(lines),
+            error, timeout=timeout)[0]
+
     for attempt in range(2):
         tap(frame, (488, 1126))
         try:
@@ -1879,7 +1912,7 @@ def prepare_alliance_route(target, ocr, stop_event, tag: str, *, leave_current: 
                     target, ocr, stop_event, _alliance_exit_from_text, "联盟管理页面的退出按钮未确认",
                     identify_image=alliance_exit_in_frame)
         tap_verified_transition(target, stop_event, frame, exit_point)
-        frame = wait_for(can_confirm_alliance_exit, "退盟确认页或确认按钮未就绪")
+        frame = ready_to_leave()
         if exit_cutoff is None:
             tap(frame, (473, 727))
         else:
@@ -1919,9 +1952,9 @@ def prepare_alliance_route(target, ocr, stop_event, tag: str, *, leave_current: 
                 target, ocr, stop_event, after_back, "离开空白管理页后未确认退出原联盟")
     if mode == "available":
         return False
-    tap(frame, (498, 1138))
-    _wait_alliance_page(target, ocr, stop_event, lambda im, ln: is_unaffiliated_in_frame(im, ln, ocr),
-                        "未确认退出原联盟，请核对游戏")
+    open_alliance_from_root(
+        frame, lambda im, ln: ("available", None) if is_unaffiliated_in_frame(im, ln, ocr) else None,
+        "未确认退出原联盟，请核对游戏")
     return False
 
 
@@ -2861,7 +2894,7 @@ def open_recent_victory_mail(
     raise MailNotYetVisible("本轮胜利邮件尚未在联盟列表确认")
 
 
-def open_fortress_activity(target, ocr, stop_event) -> tuple[Image.Image, list[dict]]:
+def open_fortress_activity(target, ocr, stop_event, *, notify=None) -> tuple[Image.Image, list[dict]]:
     image, lines = open_game_screen(target, ocr, stop_event, "activity")
     strip_box = (20, 95, 650, 167)
     toward_earlier = True
@@ -2943,12 +2976,17 @@ def open_fortress_activity(target, ocr, stop_event) -> tuple[Image.Image, list[d
             break
         if toward_earlier in blocked:
             toward_earlier = not toward_earlier
+            if notify:
+                notify("常规活动标签 · 向右两次未移动，改向左找堡垒争夺")
         if toward_earlier in wider_swipes:
             left, right = (108, 334) if toward_earlier else (565, 339)
         else:
             left, right = (113, 287) if toward_earlier else (560, 386)
         start = map_content_point((left, 125), REFERENCE, frame)
         end = map_content_point((right, 125), REFERENCE, frame)
+        if notify:
+            direction = "从左往右" if left < right else "从右往左"
+            notify(f"常规活动标签 · {direction}滑动")
         target.shell(["input", "swipe", *map(str, (*start, *end, 460))], timeout=5)
         before_swipe = fresh_strip
         stop_event.wait(0.32)

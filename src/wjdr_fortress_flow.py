@@ -68,7 +68,7 @@ def _close_known_overlay(target, ocr, stop_event):
             return "war"
         if fortress.is_alliance_relocation_prompt(lines):
             return "relocation"
-        if fortress.can_confirm_alliance_exit(lines):
+        if fortress.alliance_exit_countdown(lines) is not None:
             return "exit-confirmation"
         if fortress.is_game_root(lines):
             return "root"
@@ -229,18 +229,18 @@ def _refresh_tab_point(image, lines, ocr):
     return visible_tab({"全军参战", "全军參战", "日历"})
 
 
-def resolve_targets(target, ocr, stop_event, run, station, save):
+def resolve_targets(target, ocr, stop_event, run, station, save, *, notify=None):
     station = fortress.resolved_station(run, station)
     if all(entry["number"] is not None for entry in station["targets"]):
         return station
-    image, lines = fortress.open_fortress_activity(target, ocr, stop_event)
+    image, lines = fortress.open_fortress_activity(target, ocr, stop_event, notify=notify)
     tag = station["alliance"]
     all_registered = station["targets"][0]["kind"] == fortress.ALL_REGISTERED
     reader = fortress.read_registered_targets if all_registered else fortress.read_unique_fortress
     required = "全部报名目标" if all_registered else "唯一堡垒"
     count = fortress.read_registered_count(image, lines, ocr)
     if count is not None and count > len(fortress.TARGET_CARD_LEFTS):
-        cards, _ = fortress.scan_registration_carousel(target, ocr, stop_event, count)
+        cards, _ = fortress.scan_registration_carousel(target, ocr, stop_event, count, notify=notify)
         forts = [number for kind, number in cards if kind == "堡垒"]
         detected = cards if all_registered else forts[0] if len(forts) == 1 else None
         if detected is None:
@@ -264,7 +264,7 @@ def resolve_targets(target, ocr, stop_event, run, station, save):
     return resolved
 
 
-def _occupation(target, ocr, stop_event, station, *, watch_march=None):
+def _occupation(target, ocr, stop_event, station, *, watch_march=None, notify=None):
     fortress.open_game_screen(target, ocr, stop_event, "activity")
     next_tap = monotonic()
     failures = 0
@@ -301,7 +301,7 @@ def _occupation(target, ocr, stop_event, station, *, watch_march=None):
             if stop_event.is_set():
                 break
             if action == "scan-cards":
-                registered, occupied = fortress.scan_registration_carousel(target, ocr, stop_event, point)
+                registered, occupied = fortress.scan_registration_carousel(target, ocr, stop_event, point, notify=notify)
                 registered_set = set(registered)
                 if not required <= registered_set or (station.get("all_registered") and required != registered_set):
                     action, point = "registration-mismatch", registered
@@ -316,7 +316,7 @@ def _occupation(target, ocr, stop_event, station, *, watch_march=None):
                 planned = "、".join(f"{kind}{number}" for kind, number in sorted(required))
                 raise RecoveryFailed(f"[{station['alliance']}] 路线目标 {planned} 与本轮报名 {found} 不符")
             if action == "find-fortress":
-                fortress.open_fortress_activity(target, ocr, stop_event)
+                fortress.open_fortress_activity(target, ocr, stop_event, notify=notify)
             elif action == "navigate":
                 _tap(target, stop_event, frame, point)
             failures = 0
@@ -654,7 +654,7 @@ def march_key_conflict(arrivals, settlement):
 
 
 def _key_during_march(run, station, arrivals, checked, save, notify, *, uncertainty=timedelta(),
-                     lead=fortress.KEY_RETURN_LEAD):
+                     lead=fortress.KEY_EXIT_PREPARATION):
     now = datetime.now(fortress.SHANGHAI)
     choices = []
     current = station["alliance"]
@@ -956,7 +956,7 @@ def _paired_victory_times(target, ocr, stop_event, run, pair, save):
     return times
 
 
-def claim_key_mail(target, ocr, stop_event, run, tag, save, *, settlement=None, fast=False):
+def claim_key_mail(target, ocr, stop_event, run, tag, save, *, settlement=None, fast=False, prior_delivery=False):
     """Read the alliance mailbox directly. Return a verified claim or no new mail."""
     pending = fortress.pending_key_settlements(run, tag)
     if settlement is None:
@@ -966,9 +966,14 @@ def claim_key_mail(target, ocr, stop_event, run, tag, save, *, settlement=None, 
     due = fortress.key_return_by(run, tag, settlement)
     settlements = fortress.key_settlements(run, tag)
     arrival = run["returned"].get(tag)
-    if not due or not arrival or fortress.parse_stamp(arrival) >= due:
+    if prior_delivery:
+        if run.get("current_alliance") != tag or settlement >= datetime.now(fortress.SHANGHAI):
+            raise ValueError("旧钥匙回执须在对应联盟核对")
+    elif not due or not arrival or fortress.parse_stamp(arrival) >= due:
         raise ValueError(f"[{tag}] 没有截止前的入盟记录")
-    earliest = max(fortress.parse_stamp(run["round_start"]), fortress.parse_stamp(arrival))
+    earliest = fortress.parse_stamp(run["round_start"])
+    if not prior_delivery:
+        earliest = max(earliest, fortress.parse_stamp(arrival))
     station = fortress.resolved_station(run, next(stop for stop in run["route"] if stop["alliance"] == tag))
     if any(entry["number"] is None for entry in station["targets"]):
         raise ValueError(f"[{tag}] 钥匙邮件对应的堡垒编号未登记")
@@ -980,9 +985,11 @@ def claim_key_mail(target, ocr, stop_event, run, tag, save, *, settlement=None, 
         wanted = set(confirmed_targets)
     receipts = run.setdefault("key_mail", {}).setdefault(tag, {})
 
-    def eligible_settlement(sent):
+    def eligible_settlement(sent, label):
         if sent is not None and not earliest <= sent <= datetime.now(fortress.SHANGHAI):
             return None
+        if prior_delivery:
+            return settlement if sent is not None and abs(sent - settlement) <= fortress.MARCH_TIME_TOLERANCE else None
         if len(settlements) > 1:
             match = fortress.corresponding_settlement(settlements, sent)
             if sent is not None and (match is None or match not in pending):
@@ -996,7 +1003,7 @@ def claim_key_mail(target, ocr, stop_event, run, tag, save, *, settlement=None, 
         return settlement
 
     def outstanding(label, sent):
-        if label not in wanted or eligible_settlement(sent) is None:
+        if label not in wanted or eligible_settlement(sent, label) is None:
             return False
         prior = receipts.get(label)
         return prior is None or (prior["state"] == "pending"
@@ -1057,8 +1064,10 @@ def claim_key_mail(target, ocr, stop_event, run, tag, save, *, settlement=None, 
 
     if not outstanding(current.target, current.stamp):
         raise ValueError("当前邮件不属于本站到期的钥匙奖励")
+    if prior_delivery and not current.claimed:
+        return None
     key, stamp = current.target, fortress.format_stamp(current.stamp)
-    matched_settlement = eligible_settlement(current.stamp)
+    matched_settlement = eligible_settlement(current.stamp, current.target)
     def recover(reward, prior):
         elapsed = datetime.now(fortress.SHANGHAI).timestamp() - prior.get("attempt_at", 0)
         if elapsed < fortress.RECOVERY_SECONDS:
@@ -1238,7 +1247,7 @@ def _key_visit(target, ocr, stop_event, run, tag, settlement, save, notify, on_t
     cutoff = fortress.key_return_by(run, tag, settlement)
     arrival = _currently_returned(run, tag)
     if not arrival or fortress.parse_stamp(arrival) >= cutoff:
-        prepare_at = cutoff - fortress.KEY_RETURN_LEAD - timedelta(seconds=2 * fortress.RECOVERY_SECONDS)
+        prepare_at = cutoff - fortress.KEY_EXIT_PREPARATION
         delay = (prepare_at - datetime.now(fortress.SHANGHAI)).total_seconds()
         if delay > 0 and run.get("current_alliance") not in (None, tag):
             _, image, lines = fortress._alliance_frame(target, ocr, stop_event)
@@ -1292,6 +1301,19 @@ def _key_visit(target, ocr, stop_event, run, tag, settlement, save, notify, on_t
             continue
         notify(f"[{tag}] 已确认领取 {mail.target} 钥匙 · {fortress.format_stamp(mail.stamp)}")
     if not stop_event.is_set():
+        if settlement not in fortress.pending_key_settlements(run, tag):
+            for older in fortress.pending_key_settlements(run, tag):
+                if older >= settlement:
+                    break
+                if march_at is not None and datetime.now(fortress.SHANGHAI) + timedelta(seconds=15) >= march_at:
+                    break
+                try:
+                    mail = claim_key_mail(target, ocr, stop_event, run, tag, save, settlement=older, prior_delivery=True)
+                except (fortress.PageNotVerified, fortress.MailClaimUnconfirmed, RecoveryFailed) as exc:
+                    notify(f"[{tag}] 较早的钥匙邮件仍待核对 · {exc}")
+                    break
+                if mail:
+                    notify(f"[{tag}] 已补核 {mail.target} 钥匙 · {fortress.format_stamp(mail.stamp)}")
         run.pop("key_waiting", None)
         run.pop("key_march_at", None)
         save()
@@ -1389,7 +1411,7 @@ def run_route(target, ocr, stop_event, run, save, *, notify, on_timeout, rate=10
             save()
         if tag not in run["occupied"] and watch is None and not pending_victory:
             if any(entry["number"] is None for entry in station["targets"]):
-                station = resolve_targets(target, ocr, stop_event, run, station, save)
+                station = resolve_targets(target, ocr, stop_event, run, station, save, notify=notify)
                 wanted = len(station["targets"]) - len(_missed_victory_targets(run, station))
                 names = "、".join(f"{entry['kind']}{entry['number']}" for entry in station["targets"])
                 notify(f"[{tag}] 已识别目标 {names}")
@@ -1408,7 +1430,7 @@ def run_route(target, ocr, stop_event, run, save, *, notify, on_timeout, rate=10
                 occupation = watch_march(occupied)
             else:
                 notify(f"[{tag}] 核对堡垒报名，跟踪对应行军和胜利邮件")
-                occupation = _occupation(target, ocr, stop_event, station, watch_march=watch_march)
+                occupation = _occupation(target, ocr, stop_event, station, watch_march=watch_march, notify=notify)
             if not occupation:
                 continue
             if isinstance(occupation, tuple):
