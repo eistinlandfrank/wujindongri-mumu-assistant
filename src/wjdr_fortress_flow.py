@@ -134,11 +134,27 @@ def _close_known_overlay(target, ocr, stop_event):
                 frame, visible = fortress._wait_alliance_page(
                     target, ocr, stop_event, after_detail, "返回奖励邮件列表后的页面未确认")
     if visible in {"activity", "mail"}:
-        fortress.tap_verified_transition(target, stop_event, frame, (37, 36) if visible == "activity" else (636, 36))
-        frame, _ = fortress._wait_alliance_page(
-            target, ocr, stop_event, lambda image, lines: page(image, lines) == "root", "返回野外的结果未确认",
-            identify_image=fortress.game_root_picture)
-        visible = "root"
+        source = visible
+        destinations = {"root", "alliance"}
+
+        def wait_for_exit(allowed, message):
+            return fortress._wait_alliance_page(
+                target, ocr, stop_event,
+                lambda image, lines: state if (state := page(image, lines)) in allowed else None,
+                message,
+                identify_image=lambda image: state if (state := picture(image)) in allowed else None,
+            )
+
+        fortress.tap_verified_transition(target, stop_event, frame, (37, 36) if source == "activity" else (636, 36))
+        try:
+            frame, visible = wait_for_exit(destinations, "返回野外或联盟页的结果未确认")
+        except fortress.PageNotVerified:
+            if source != "mail":
+                raise
+            frame, visible = wait_for_exit(destinations | {"mail"}, "退出邮件后无法重新核对页面")
+            if visible == "mail":
+                fortress.tap_verified_transition(target, stop_event, frame, (37, 36))
+                frame, visible = wait_for_exit(destinations, "邮件返回后未确认野外或联盟页")
     return frame if visible == "root" else None
 
 
@@ -869,7 +885,7 @@ def _detail_back(target, ocr, stop_event):
     )
     _tap(target, stop_event, frame, (37, 36))
     fortress._wait_alliance_page(target, ocr, stop_event, lambda _im, ln: fortress.is_mail_list(ln),
-                                  "已返回邮件列表的结果未确认")
+                                  "已返回邮件列表的结果未确认", identify_image=fortress.mail_list_picture)
 
 
 def _paired_victory_times(target, ocr, stop_event, run, pair, save):
@@ -1079,6 +1095,9 @@ def claim_key_mail(target, ocr, stop_event, run, tag, save, *, settlement=None, 
 
 
 def _member_to_root(target, ocr, stop_event, tag):
+    def root_picture(image):
+        return "root" if fortress.game_root_picture(image) else None
+
     def state(image, lines):
         if fortress.is_game_root(lines):
             return "root"
@@ -1088,19 +1107,20 @@ def _member_to_root(target, ocr, stop_event, tag):
             return "root"
         return None
 
-    frame, page = fortress._wait_alliance_page(target, ocr, stop_event, state, f"[{tag}] 的成员页未确认")
+    frame, page = fortress._wait_alliance_page(target, ocr, stop_event, state, f"[{tag}] 的成员页未确认",
+                                               identify_image=root_picture)
     if page == "member":
         _tap(target, stop_event, frame, (37, 36))
         try:
             fortress._wait_alliance_page(target, ocr, stop_event, lambda im, ln: state(im, ln) == "root",
-                                          "返回野外未确认")
+                                          "返回野外未确认", identify_image=fortress.game_root_picture)
         except fortress.PageNotVerified:
             frame, page = fortress._wait_alliance_page(target, ocr, stop_event, state,
-                                                       f"[{tag}] 纠错时未确认成员页或野外")
+                                                       f"[{tag}] 纠错时未确认成员页或野外", identify_image=root_picture)
             if page == "member":
                 fortress.tap_verified_transition(target, stop_event, frame, (37, 36))
                 fortress._wait_alliance_page(target, ocr, stop_event, lambda _im, ln: fortress.is_game_root(ln),
-                                              "返回野外纠错失败，流程已停止")
+                                              "返回野外纠错失败，流程已停止", identify_image=fortress.game_root_picture)
 
 
 def _currently_returned(run, tag):

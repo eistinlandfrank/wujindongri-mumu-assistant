@@ -1751,6 +1751,13 @@ def _key_exit_frame(target, ocr, stop_event, frame, cutoff):
 def prepare_alliance_route(target, ocr, stop_event, tag: str, *, leave_current: bool, verified_root=None,
                            exit_cutoff=None, notify=None) -> bool:
     """Open the verified unaffiliated page, or confirm the account is already in this station."""
+    def navigation_picture(image):
+        if alliance_exit_in_frame(image):
+            return "management", None
+        if game_root_picture(image):
+            return "root", None
+        return None
+
     def state(image, lines):
         if is_alliance_relocation_prompt(lines):
             return ("relocation", None)
@@ -1786,10 +1793,21 @@ def prepare_alliance_route(target, ocr, stop_event, tag: str, *, leave_current: 
     else:
         frame, mode, current = verified_root, "root", None
     if mode == "root":
+        def entered(image, lines):
+            result = state(image, lines)
+            return result if result and result[0] != "root" else None
+
         tap(frame, (498, 1138))
-        frame, (mode, current) = _wait_alliance_page(
-            target, ocr, stop_event, lambda image, lines: state(image, lines) if not is_game_root(lines) else None,
-            "联盟入口未确认")
+        try:
+            frame, (mode, current) = _wait_alliance_page(target, ocr, stop_event, entered, "联盟入口未确认")
+        except PageNotVerified:
+            frame, (mode, current) = _wait_alliance_page(
+                target, ocr, stop_event, state, "联盟入口超时，当前位置未重新核对",
+                identify_image=navigation_picture)
+            if mode == "root":
+                tap(frame, (498, 1138))
+                frame, (mode, current) = _wait_alliance_page(
+                    target, ocr, stop_event, entered, "再次打开联盟后未确认页面")
     if mode == "relocation":
         tap_verified_transition(target, stop_event, frame, (622, 148))
         frame, (mode, current) = _wait_alliance_page(
@@ -2844,6 +2862,7 @@ def open_fortress_activity(target, ocr, stop_event) -> tuple[Image.Image, list[d
     toward_earlier = None
     before_swipe = None
     blocked = set()
+    wider_swipes = set()
     selection_retried = False
 
     for _ in range(12):
@@ -2860,12 +2879,17 @@ def open_fortress_activity(target, ocr, stop_event) -> tuple[Image.Image, list[d
             still = np.abs(strip - fresh_strip).mean() < 3
             moved = before_swipe is None or np.abs(fresh_strip - before_swipe).mean() >= 3
             if still and moved:
+                if before_swipe is not None:
+                    wider_swipes.discard(toward_earlier)
                 break
             strip = fresh_strip
             stop_event.wait(min(0.08, max(0, settle_by - time.monotonic())))
         else:
             if before_swipe is not None and np.abs(strip - before_swipe).mean() < 3:
-                blocked.add(toward_earlier)
+                if toward_earlier not in wider_swipes:
+                    wider_swipes.add(toward_earlier)
+                else:
+                    blocked.add(toward_earlier)
                 if len(blocked) == 2:
                     raise PageNotVerified("活动标签双向滑动未确认")
             else:
@@ -2921,7 +2945,10 @@ def open_fortress_activity(target, ocr, stop_event) -> tuple[Image.Image, list[d
             toward_earlier = False
         if toward_earlier in blocked:
             toward_earlier = not toward_earlier
-        left, right = (113, 287) if toward_earlier else (560, 386)
+        if toward_earlier in wider_swipes:
+            left, right = (108, 334) if toward_earlier else (565, 339)
+        else:
+            left, right = (113, 287) if toward_earlier else (560, 386)
         start = map_content_point((left, 125), REFERENCE, frame)
         end = map_content_point((right, 125), REFERENCE, frame)
         target.shell(["input", "swipe", *map(str, (*start, *end, 460))], timeout=5)
