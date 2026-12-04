@@ -1140,6 +1140,18 @@ def is_alliance_settings(lines: list[dict]) -> bool:
     return alliance_exit_point(lines) is not None
 
 
+def is_empty_alliance_management(image, lines) -> bool:
+    if not isinstance(image, Image.Image) or not any(
+            text in {"管理", "令管理"} for text in _text_in(lines, (0, 0, 151, 65))):
+        return False
+    body = np.asarray(image.crop((35, 354, 637, 899)), dtype=np.int16)
+    if (np.abs(body - (13, 69, 125)).max(axis=2) <= 5).mean() < .99:
+        return False
+    arrow = np.asarray(image.crop((9, 8, 71, 68)), dtype=np.int16)
+    light_blue = (arrow.min(axis=2) > 135) & (arrow[:, :, 2] - arrow[:, :, 0] > 7)
+    return bool(.20 < light_blue.mean() < .55)
+
+
 def can_confirm_alliance_exit(lines: list[dict]) -> bool:
     return (
         "退出联盟" in _text_in(lines, (250, 386, 450, 471))
@@ -1596,7 +1608,7 @@ def _key_exit_frame(target, ocr, stop_event, frame, cutoff):
 
 
 def prepare_alliance_route(target, ocr, stop_event, tag: str, *, leave_current: bool, verified_root=None,
-                           exit_cutoff=None) -> bool:
+                           exit_cutoff=None, notify=None) -> bool:
     """Open the verified unaffiliated page, or confirm the account is already in this station."""
     def state(image, lines):
         if is_alliance_relocation_prompt(lines):
@@ -1670,8 +1682,13 @@ def prepare_alliance_route(target, ocr, stop_event, tag: str, *, leave_current: 
         return alliance_exit_point(lines)
 
     def after_exit(image, lines):
-        visible = state(image, lines)
-        return visible if visible and visible[0] in {"available", "root"} else None
+        if is_unaffiliated_in_frame(image, lines, ocr):
+            return "available", None
+        if is_empty_alliance_management(image, lines):
+            return "empty-management", None
+        if is_game_root(with_game_navigation(image, lines, ocr)):
+            return "root", None
+        return None
 
     def locate_management(image, lines):
         point = alliance_exit_point(lines)
@@ -1704,6 +1721,8 @@ def prepare_alliance_route(target, ocr, stop_event, tag: str, *, leave_current: 
         else:
             frame = _key_exit_frame(target, ocr, stop_event, frame, exit_cutoff)
             tap_verified_transition(target, stop_event, frame, (473, 727), key_exit_cutoff=exit_cutoff)
+        if notify:
+            notify(f"[{tag}] 已点击退盟确认，等待无盟回执")
         try:
             frame, (mode, _) = _wait_alliance_page(target, ocr, stop_event, after_exit, "退盟结果未确认")
             break
@@ -1719,6 +1738,20 @@ def prepare_alliance_route(target, ocr, stop_event, tag: str, *, leave_current: 
             frame, still_member = read_member_from_management(frame)
             if still_member != current:
                 raise PageNotVerified("取消退盟后，当前联盟与退盟前不一致")
+    if mode == "empty-management":
+        frame, (mode, _) = _wait_alliance_page(
+            target, ocr, stop_event, after_exit, "退盟后未重新确认管理页或无盟页")
+        if mode == "empty-management":
+            if notify:
+                notify(f"[{tag}] 退盟后停留在空白管理页，正在返回核对无盟")
+            tap_verified_transition(target, stop_event, frame, (37, 36))
+
+            def after_back(image, lines):
+                visible = after_exit(image, lines)
+                return visible if visible and visible[0] != "empty-management" else None
+
+            frame, (mode, _) = _wait_alliance_page(
+                target, ocr, stop_event, after_back, "离开空白管理页后未确认退出原联盟")
     if mode == "available":
         return False
     tap(frame, (498, 1138))
@@ -2316,6 +2349,8 @@ def enter_route_alliance(
         root = {"verified_root": verified_root} if verified_root is not None else {}
         if exit_cutoff is not None:
             root["exit_cutoff"] = exit_cutoff
+        if notify is not None:
+            root["notify"] = notify
         if prepare_alliance_route(target, ocr, stop_event, tag, leave_current=leave_current, **root):
             if record and record["state"] != "joined":
                 record["state"] = "joined"
