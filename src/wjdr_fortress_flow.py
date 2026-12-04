@@ -50,6 +50,13 @@ def _tap(target, stop_event, frame, point):
 
 
 def _close_known_overlay(target, ocr, stop_event):
+    def picture(image):
+        if _war_tab(image, []):
+            return "war"
+        if fortress.alliance_exit_in_frame(image):
+            return "alliance"
+        return fortress.game_screen_picture(image)
+
     def page(image, lines):
         if fortress.is_member_announcement_editor(lines):
             return "announcement-editor"
@@ -83,7 +90,8 @@ def _close_known_overlay(target, ocr, stop_event):
             return "root"
         return None
 
-    frame, visible = fortress._wait_alliance_page(target, ocr, stop_event, page, "请打开野外、联盟或本轮已核对邮件")
+    frame, visible = fortress._wait_alliance_page(
+        target, ocr, stop_event, page, "请打开野外、联盟或本轮已核对邮件", identify_image=picture)
     if visible in {"announcement", "announcement-editor", "chat", "war"}:
         if visible == "announcement-editor":
             fortress.dismiss_member_announcement_editor(target, ocr, stop_event)
@@ -128,7 +136,8 @@ def _close_known_overlay(target, ocr, stop_event):
     if visible in {"activity", "mail"}:
         fortress.tap_verified_transition(target, stop_event, frame, (37, 36) if visible == "activity" else (636, 36))
         frame, _ = fortress._wait_alliance_page(
-            target, ocr, stop_event, lambda image, lines: page(image, lines) == "root", "返回野外的结果未确认")
+            target, ocr, stop_event, lambda image, lines: page(image, lines) == "root", "返回野外的结果未确认",
+            identify_image=fortress.game_root_picture)
         visible = "root"
     return frame if visible == "root" else None
 
@@ -307,7 +316,7 @@ def _occupation(target, ocr, stop_event, station, *, watch_march=None):
     return False
 
 
-def _war_tab(image, lines):
+def _war_tab(image, lines=()):
     for tab in ("集结", "单人"):
         if fortress.rally_war_page(image, lines, tab):
             return tab
@@ -315,10 +324,22 @@ def _war_tab(image, lines):
 
 
 def _open_war(target, ocr, stop_event, tag):
+    def picture(image):
+        if tab := _war_tab(image, []):
+            return "war", tab
+        page = fortress.game_screen_picture(image)
+        if page == "root":
+            return "root", (498, 1138)
+        if page == "activity":
+            return "activity", (37, 36)
+        return None
+
     def entry(image, lines):
         if tab := _war_tab(image, lines):
             return "war", tab
         if fortress.joined_tag_matches(image, lines, ocr, tag):
+            if fortress.alliance_war_entry_picture(image):
+                return "member", (205, 625)
             for box in ((176, 602, 279, 646), (151, 590, 285, 648)):
                 strip = image.crop(box)
                 local = fortress.embedded_text(ocr, strip)
@@ -349,11 +370,16 @@ def _open_war(target, ocr, stop_event, tag):
         match = entry(image, lines)
         return match if match and match[0] in allowed else None
 
+    def expected_picture(image):
+        match = picture(image)
+        return match if match and match[0] in allowed else None
+
     previous_page = None
     for _ in range(4):
         error = "未核对联盟战争入口和当前联盟"
         try:
-            frame, (page, item) = fortress._wait_alliance_page(target, ocr, stop_event, expected, error)
+            frame, (page, item) = fortress._wait_alliance_page(
+                target, ocr, stop_event, expected, error, identify_image=expected_picture)
         except fortress.PageNotVerified:
             if previous_page is None:
                 raise
@@ -365,17 +391,20 @@ def _open_war(target, ocr, stop_event, tag):
             frame, (page, item) = fortress._wait_alliance_page(target, ocr, stop_event, recovery_source, error)
             if page == previous_page:
                 _tap(target, stop_event, frame, item)
-                frame, (page, item) = fortress._wait_alliance_page(target, ocr, stop_event, expected, error)
+                frame, (page, item) = fortress._wait_alliance_page(
+                    target, ocr, stop_event, expected, error, identify_image=expected_picture)
         if page == "war":
             return frame, item
         fortress.tap_verified_transition(target, stop_event, frame, item)
         previous_page = page
         allowed = transitions[page]
-    return fortress._wait_alliance_page(target, ocr, stop_event, _war_tab, "未确认联盟战争页")
+    return fortress._wait_alliance_page(target, ocr, stop_event, _war_tab, "未确认联盟战争页",
+                                        identify_image=_war_tab)
 
 
 def _close_war(target, ocr, stop_event, tag):
-    frame, _ = fortress._wait_alliance_page(target, ocr, stop_event, _war_tab, "未确认当前联盟战争页")
+    frame, _ = fortress._wait_alliance_page(target, ocr, stop_event, _war_tab, "未确认当前联盟战争页",
+                                            identify_image=_war_tab)
     fortress.tap_verified_transition(target, stop_event, frame, (37, 36))
     _member_to_root(target, ocr, stop_event, tag)
 
@@ -397,16 +426,19 @@ def _switch_war_tab(target, ocr, stop_event, frame, next_tab):
 
     fortress.tap_verified_transition(target, stop_event, frame, point)
     try:
-        return fortress._wait_alliance_page(target, ocr, stop_event, requested, error, timeout=3.0)
+        return fortress._wait_alliance_page(target, ocr, stop_event, requested, error, timeout=3.0,
+                                            identify_image=lambda image: requested(image, []))
     except fortress.PageNotVerified:
-        fresh, visible = fortress._wait_alliance_page(target, ocr, stop_event, _war_tab, error, timeout=0.8)
+        fresh, visible = fortress._wait_alliance_page(target, ocr, stop_event, _war_tab, error, timeout=0.8,
+                                                       identify_image=_war_tab)
         if visible == next_tab:
             return fresh, visible
         if monotonic() >= deadline:
             raise fortress.PageNotVerified(error)
         fortress.tap_verified_transition(target, stop_event, fresh, point)
         return fortress._wait_alliance_page(target, ocr, stop_event, requested, error,
-                                              timeout=max(0, deadline - monotonic()))
+                                            timeout=max(0, deadline - monotonic()),
+                                            identify_image=lambda image: requested(image, []))
 
 
 def _rally_timers_visible(lines):

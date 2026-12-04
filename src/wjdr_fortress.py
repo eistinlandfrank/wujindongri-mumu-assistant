@@ -478,6 +478,16 @@ def is_game_root(lines: list[dict]) -> bool:
     )) >= 3
 
 
+def game_root_picture(image) -> bool:
+    controls = (
+        ("root_explore", (25, 1106, 105, 1195)),
+        ("root_backpack", (242, 1106, 325, 1195)),
+        ("root_shop", (353, 1106, 435, 1195)),
+        ("root_alliance", (452, 1106, 543, 1195)),
+    )
+    return sum(_picture_matches(image, name, box) for name, box in controls) >= 3
+
+
 def with_game_navigation(image, lines, ocr):
     if is_game_root(lines):
         return lines
@@ -492,7 +502,7 @@ def with_game_navigation(image, lines, ocr):
 
 
 def root_entry(image: Image.Image, lines: list[dict], entry: str) -> tuple[int, int] | None:
-    if not is_game_root(lines):
+    if not (game_root_picture(image) or is_game_root(lines)):
         return None
     if entry == "activity":
         pixels = np.asarray(image.crop((608, 135, 637, 156)), dtype=np.int16)
@@ -513,6 +523,10 @@ def is_regular_activity(lines: list[dict]) -> bool:
     return any(matches_ui_label(text[-4:], "常规活动") for text in _text_in(lines, (0, 0, 210, 65)))
 
 
+def regular_activity_picture(image) -> bool:
+    return _picture_matches(image, "activity_title", (73, 5, 240, 64))
+
+
 def is_alliance_relocation_prompt(lines: list[dict]) -> bool:
     details = "".join(_text_in(lines, (60, 838, 610, 946)))
     return (
@@ -527,37 +541,44 @@ def is_fortress_activity(lines: list[dict]) -> bool:
     return is_regular_activity(lines) and "堡垒争夺" in _text_in(lines, (470, 1120, 645, 1175))
 
 
+def fortress_activity_picture(image) -> bool:
+    return regular_activity_picture(image) and _picture_matches(image, "activity_entry", (523, 1057, 625, 1156))
+
+
 @lru_cache(maxsize=1)
-def _fortress_tab_image() -> np.ndarray:
-    with Image.open(resource_path("assets/fortress_activity_tab.png")) as tile:
-        return np.asarray(tile.convert("RGBA"))
+def _fortress_tab_image() -> np.ndarray | None:
+    try:
+        with Image.open(resource_path("assets/fortress_activity_tab.png")) as tile:
+            return np.asarray(tile.convert("RGBA"))
+    except OSError:
+        return None
 
 
 def fortress_tab_point(image: Image.Image, lines: list[dict]) -> tuple[int, int] | None:
-    if not is_regular_activity(lines):
+    if not (regular_activity_picture(image) or is_regular_activity(lines)):
         return None
+    if (asset := _fortress_tab_image()) is not None:
+        left, top = 8, 93
+        strip = np.asarray(image.crop((left, top, 657, 174)))
+        # Unselected tabs put their name over the lower part of the icon.
+        template = asset[:45]
+        scores = cv2.matchTemplate(
+            strip, np.ascontiguousarray(template[:, :, :3]), cv2.TM_SQDIFF_NORMED,
+            mask=np.ascontiguousarray(template[:, :, 3]),
+        )
+        scores[~np.isfinite(scores)] = 1
+        score, _, (x, y), _ = cv2.minMaxLoc(scores)
+        if score <= 0.115:
+            scores[:, max(0, x - template.shape[1] // 2):x + template.shape[1] // 2] = 1
+            if float(scores.min()) - score >= 0.06:
+                return left + x + template.shape[1] // 2, top + y + 33
+    points = []
     for line in lines:
-        if not line.get("words") or compact(line["text"]) != "堡垒争夺":
-            continue
-        first, last = line["words"][0], line["words"][-1]
-        if 138 <= first["y"] <= 165 and 25 < first["x"] < 565:
-            return round((first["x"] + last["x"] + last["width"]) / 2), 133
-    left, top = 8, 93
-    strip = np.asarray(image.crop((left, top, 657, 174)))
-    # Unselected tabs put their name over the lower part of the icon.
-    template = _fortress_tab_image()[:45]
-    scores = cv2.matchTemplate(
-        strip, np.ascontiguousarray(template[:, :, :3]), cv2.TM_SQDIFF_NORMED,
-        mask=np.ascontiguousarray(template[:, :, 3]),
-    )
-    scores[~np.isfinite(scores)] = 1
-    score, _, (x, y), _ = cv2.minMaxLoc(scores)
-    if score > 0.115:
-        return None
-    scores[:, max(0, x - template.shape[1] // 2):x + template.shape[1] // 2] = 1
-    if float(scores.min()) - score < 0.06:
-        return None
-    return left + x + template.shape[1] // 2, top + y + 33
+        if line.get("words") and compact(line["text"]) == "堡垒争夺":
+            first, last = line["words"][0], line["words"][-1]
+            if 138 <= first["y"] <= 165 and 25 < first["x"] < 565:
+                points.append((round((first["x"] + last["x"] + last["width"]) / 2), 133))
+    return points[0] if len(points) == 1 else None
 
 
 def is_mail_list(lines: list[dict]) -> bool:
@@ -566,8 +587,24 @@ def is_mail_list(lines: list[dict]) -> bool:
     return title and len(tabs & {"战争", "联盟", "系统", "报告", "收藏"}) >= 3
 
 
+def mail_list_picture(image) -> bool:
+    if not _picture_matches(image, "mail_title", (68, 6, 176, 63)):
+        return False
+    tabs = (
+        ("mail_war_tab", (38, 86, 128, 140)),
+        ("mail_system_tab", (292, 86, 381, 140)),
+        ("mail_report_tab", (418, 86, 508, 140)),
+        ("mail_favorite_tab", (545, 86, 635, 140)),
+    )
+    return sum(_picture_matches(image, name, box) for name, box in tabs) >= 3
+
+
+def alliance_war_entry_picture(image) -> bool:
+    return _picture_matches(image, "alliance_war_entry", (47, 590, 314, 660))
+
+
 def alliance_mail_selected(image: Image.Image, lines: list[dict]) -> bool:
-    if not is_mail_list(lines):
+    if not (mail_list_picture(image) or is_mail_list(lines)):
         return False
     tab = np.asarray(image.crop((154, 115, 177, 137)), dtype=np.int16)
     return bool((tab.min(axis=2) >= 183).mean() > 0.70)
@@ -698,6 +735,8 @@ def _control_mail_target(text: str) -> str | None:
 
 
 def rally_war_page(image, lines, tab="集结") -> bool:
+    if not isinstance(image, Image.Image):
+        return False
     tabs = (("集结", 75, 160), ("单人", 285, 376), ("活动", 495, 598))
     visible = sum(label in _text_in(lines, (left, 90, right, 149)) for label, left, right in tabs)
     selected = 0 if tab == "集结" else 1
@@ -1156,35 +1195,60 @@ def alliance_exit_point(lines: list[dict]) -> tuple[int, int] | None:
     return visible[0] if len(visible) == 1 else None
 
 
-@lru_cache(maxsize=2)
-def _alliance_exit_template(name):
-    with Image.open(resource_path(f"assets/fortress_alliance_{name}.png")) as image:
-        return np.asarray(image.convert("L"))
+@lru_cache(maxsize=16)
+def _fortress_ui_template(name):
+    try:
+        with Image.open(resource_path(f"assets/fortress_{name}.png")) as image:
+            return np.asarray(image.convert("L"))
+    except OSError:
+        return None
 
 
-def _match_alliance_exit_template(image, box, template):
+def _match_fortress_ui_template(image, box, template):
     region = np.asarray(image.crop(box).convert("L"))
     scores = cv2.matchTemplate(region, template, cv2.TM_CCOEFF_NORMED)
     _, score, _, (x, y) = cv2.minMaxLoc(scores)
     return (box[0] + x, box[1] + y) if score >= 0.82 else None
 
 
+def _picture_matches(image, name, box):
+    if not isinstance(image, Image.Image):
+        return False
+    template = _fortress_ui_template(name)
+    if template is None:
+        return False
+    match = _match_fortress_ui_template(image, box, template)
+    if match is None:
+        return False
+    x, y = match
+    height, width = template.shape
+    pixels = np.asarray(image.crop((x, y, x + width, y + height)).convert("L"))
+    # A dimmed background can have the same normalized correlation as the foreground.
+    bright = template >= 190
+    return bool((pixels[bright] >= template[bright] - 32).mean() >= 0.72)
+
+
+def _orange_button_visible(image, box):
+    red, green, blue = np.asarray(image.crop(box).convert("RGB"), dtype=np.int16).transpose(2, 0, 1)
+    return ((red >= 220) & (red - green >= 65) & (green - blue >= 35)).mean() >= 0.45
+
+
 def _visible_alliance_exit_button(image, box, template):
-    position = _match_alliance_exit_template(image, box, template)
+    position = _match_fortress_ui_template(image, box, template)
     if position is None:
         return False
     x, y = position
     height, width = template.shape
-    red, green, blue = np.asarray(image.crop((x, y, x + width, y + height)), dtype=np.int16).transpose(2, 0, 1)
     # An overlay may dim the original button without breaking its grayscale match.
-    return ((red >= 220) & (red - green >= 65) & (green - blue >= 35)).mean() >= 0.45
+    return _orange_button_visible(image, (x, y, x + width, y + height))
 
 
 def alliance_exit_in_frame(image: Image.Image) -> tuple[int, int] | None:
-    if _match_alliance_exit_template(image, (66, 5, 178, 68),
-                                     _alliance_exit_template("management_title")) is None:
+    if not _picture_matches(image, "alliance_management_title", (66, 5, 178, 68)):
         return None
-    button = _alliance_exit_template("exit_button")
+    button = _fortress_ui_template("alliance_exit_button")
+    if button is None:
+        return None
     # The management menu can add rows for alliance roles and move the exit to the left.
     regions = (
         ((347, 355, 583, 448), (510, 402)),
@@ -1193,6 +1257,15 @@ def alliance_exit_in_frame(image: Image.Image) -> tuple[int, int] | None:
     )
     matches = [point for box, point in regions if _visible_alliance_exit_button(image, box, button)]
     return matches[0] if len(matches) == 1 else None
+
+
+def _alliance_exit_from_text(image, lines):
+    point = alliance_exit_point(lines)
+    if point is not None:
+        x, y = point
+        if _orange_button_visible(image, (x - 46, y - 23, x + 46, y + 23)):
+            return point
+    return None
 
 
 def is_alliance_settings(lines: list[dict]) -> bool:
@@ -1577,12 +1650,17 @@ class PageNotVerified(ValueError):
     pass
 
 
-def _wait_alliance_page(target, ocr, stop_event, identify, error, *, timeout=RECOVERY_SECONDS, identify_frame=None):
+def _wait_alliance_page(target, ocr, stop_event, identify, error, *, timeout=RECOVERY_SECONDS,
+                        identify_frame=None, identify_image=None):
     previous = None
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        frame, image, lines = _alliance_frame(target, ocr, stop_event)
-        match = identify(image, lines)
+        frame, image, lines = _alliance_frame(target, None if identify_image else ocr, stop_event)
+        match = identify_image(image) if identify_image else None
+        if not match:
+            if identify_image and ocr is not None:
+                lines = ocr(image)
+            match = identify(image, lines)
         if not match and identify_frame is not None:
             match = identify_frame(frame)
         if match and match == previous:
@@ -1686,7 +1764,7 @@ def prepare_alliance_route(target, ocr, stop_event, tag: str, *, leave_current: 
         current = read_joined_in_frame(image, lines, ocr)
         if current:
             return ("member", current)
-        if alliance_exit_in_frame(image):
+        if alliance_exit_in_frame(image) or _alliance_exit_from_text(image, lines):
             return ("management", None)
         if is_game_root(lines):
             return ("root", None)
@@ -1741,9 +1819,6 @@ def prepare_alliance_route(target, ocr, stop_event, tag: str, *, leave_current: 
     if not leave_current:
         raise ValueError(f"当前仍在 [{current}]。请退出当前联盟，或使用「退盟并去本站」")
 
-    def management_exit(image, _lines):
-        return alliance_exit_in_frame(image)
-
     def after_exit(image, lines):
         if is_unaffiliated_in_frame(image, lines, ocr):
             return "available", None
@@ -1754,7 +1829,7 @@ def prepare_alliance_route(target, ocr, stop_event, tag: str, *, leave_current: 
         return None
 
     def locate_management(image, lines):
-        point = management_exit(image, lines)
+        point = _alliance_exit_from_text(image, lines)
         if point:
             return "management", point
         if (read_joined_in_frame(image, lines, ocr) == current
@@ -1769,14 +1844,17 @@ def prepare_alliance_route(target, ocr, stop_event, tag: str, *, leave_current: 
         tap(frame, (488, 1126))
         try:
             frame, exit_point = _wait_alliance_page(
-                target, None, stop_event, management_exit, "联盟管理页面的退出按钮未确认")
+                target, ocr, stop_event, _alliance_exit_from_text, "联盟管理页面的退出按钮未确认",
+                identify_image=alliance_exit_in_frame)
         except PageNotVerified:
             frame, (page, exit_point) = _wait_alliance_page(
-                target, ocr, stop_event, locate_management, "退盟入口无法确认，保持当前联盟")
+                target, ocr, stop_event, locate_management, "退盟入口无法确认，保持当前联盟",
+                identify_image=lambda image: ("management", point) if (point := alliance_exit_in_frame(image)) else None)
             if page == "overview":
                 tap(frame, (488, 1126))
                 frame, exit_point = _wait_alliance_page(
-                    target, None, stop_event, management_exit, "联盟管理页面的退出按钮未确认")
+                    target, ocr, stop_event, _alliance_exit_from_text, "联盟管理页面的退出按钮未确认",
+                    identify_image=alliance_exit_in_frame)
         tap_verified_transition(target, stop_event, frame, exit_point)
         frame = wait_for(can_confirm_alliance_exit, "退盟确认页或确认按钮未就绪")
         if exit_cutoff is None:
@@ -1797,7 +1875,8 @@ def prepare_alliance_route(target, ocr, stop_event, tag: str, *, leave_current: 
                 break
             tap(frame, (200, 726))
             frame, _ = _wait_alliance_page(
-                target, None, stop_event, management_exit, "取消退盟后未确认管理页面")
+                target, ocr, stop_event, _alliance_exit_from_text, "取消退盟后未确认管理页面",
+                identify_image=alliance_exit_in_frame)
             frame, still_member = read_member_from_management(frame)
             if still_member != current:
                 raise PageNotVerified("取消退盟后，当前联盟与退盟前不一致")
@@ -2562,42 +2641,57 @@ def tap_verified_transition(target, stop_event, frame, point, *, key_exit_cutoff
     tap_game_point(target, frame, point)
 
 
+def game_screen_picture(image):
+    visible = [name for name, matches in (
+        ("mail", mail_list_picture), ("activity", regular_activity_picture), ("root", game_root_picture),
+    ) if matches(image)]
+    return visible[0] if len(visible) == 1 else None
+
+
 def open_game_screen(target, ocr, stop_event, entry: str) -> tuple[Image.Image, list[dict]]:
     def read():
         if stop_event.is_set():
             raise InterruptedError()
         frame = target.screenshot(timeout=6)
         image = normalize_frame(frame)
+        page = game_screen_picture(image)
+        if page:
+            return frame, image, page, None
         lines = ocr(image)
-        if not (is_regular_activity(lines) or is_mail_list(lines)):
+        if is_regular_activity(lines):
+            page = "activity"
+        elif is_mail_list(lines):
+            page = "mail"
+        else:
             lines = with_game_navigation(image, lines, ocr)
-        return frame, image, lines
+            page = "root" if is_game_root(lines) else None
+        return frame, image, page, lines
 
     def tap(frame, point):
         if stop_event.is_set() or not target.foreground_is_game():
             raise InterruptedError()
         tap_game_point(target, frame, point)
 
-    def await_page(predicate):
+    def await_page(expected):
         deadline = time.monotonic() + RECOVERY_SECONDS
         previous = False
         while time.monotonic() < deadline:
-            frame, image, lines = read()
-            visible = predicate(lines)
+            frame, image, page, lines = read()
+            visible = page == expected
             if visible and previous:
-                return frame, image, lines
+                return frame, image, page, lines
             previous = visible
             stop_event.wait(0.08)
         raise PageNotVerified("页面未按预期切换")
 
-    frame, image, lines = read()
-    if entry == "activity" and is_mail_list(lines):
-        frame, image, lines = read()
-        if not is_mail_list(lines):
+    frame, image, page, lines = read()
+    if entry == "activity" and page == "mail":
+        frame, image, page, lines = read()
+        if page != "mail":
             raise PageNotVerified("联盟邮件页面发生变化")
         tap(frame, (636, 36))
         try:
-            frame, image, lines = await_page(is_game_root)
+            frame, image, page, lines = await_page("root")
         except PageNotVerified:
             def destination(fresh, rows):
                 if is_mail_list(rows):
@@ -2607,22 +2701,23 @@ def open_game_screen(target, ocr, stop_event, entry: str) -> tuple[Image.Image, 
                 return None
 
             frame, visible = _wait_alliance_page(target, ocr, stop_event, destination,
-                                                 "无法确认邮件页是否已退出")
+                                                 "无法确认邮件页是否已退出",
+                                                 identify_image=lambda im: state if (state := game_screen_picture(im))
+                                                 in {"mail", "root"} else None)
             if visible == "mail":
                 tap_verified_transition(target, stop_event, frame, (37, 36))
-            frame, image, lines = await_page(is_game_root)
-    if entry == "mail" and is_regular_activity(lines):
-        frame, image, lines = read()
-        if not is_regular_activity(lines):
+            frame, image, page, lines = await_page("root")
+    if entry == "mail" and page == "activity":
+        frame, image, page, lines = read()
+        if page != "activity":
             raise ValueError("常规活动画面发生变化")
         tap(frame, (37, 36))
-        frame, image, lines = await_page(is_game_root)
-    on_target = is_regular_activity(lines) if entry == "activity" else is_mail_list(lines)
-    if not on_target:
-        point = root_entry(image, lines, entry)
+        frame, image, page, lines = await_page("root")
+    if page != entry:
+        point = root_entry(image, lines or [], entry)
         for _ in range(5):
-            frame, image, lines = read()
-            fresh = root_entry(image, lines, entry)
+            frame, image, page, lines = read()
+            fresh = root_entry(image, lines or [], entry)
             if fresh is not None and fresh == point:
                 break
             point = fresh
@@ -2630,20 +2725,20 @@ def open_game_screen(target, ocr, stop_event, entry: str) -> tuple[Image.Image, 
         else:
             raise PageNotVerified("主城或野外的目标入口未确认")
         tap(frame, point)
-        frame, image, lines = await_page(is_regular_activity if entry == "activity" else is_mail_list)
-    if entry == "mail" and not alliance_mail_selected(image, lines):
-        frame, image, lines = read()
-        if "联盟" not in _text_in(lines, (165, 78, 268, 138)) or not is_mail_list(lines):
+        frame, image, page, lines = await_page(entry)
+    if entry == "mail" and not alliance_mail_selected(image, lines or []):
+        frame, image, page, lines = read()
+        if page != "mail" or (lines is not None and "联盟" not in _text_in(lines, (165, 78, 268, 138))):
             raise ValueError("请打开邮件的联盟标签")
-        if not alliance_mail_selected(image, lines):
+        if not alliance_mail_selected(image, lines or []):
             tap(frame, (212, 107))
             for _ in range(3):
-                _, image, lines = read()
-                if alliance_mail_selected(image, lines):
+                _, image, _, lines = read()
+                if alliance_mail_selected(image, lines or []):
                     break
             else:
                 raise ValueError("联盟邮件标签未确认")
-    return image, lines
+    return image, ocr(image) if lines is None else lines
 
 
 class MailNotYetVisible(ValueError):
@@ -2752,7 +2847,7 @@ def open_fortress_activity(target, ocr, stop_event) -> tuple[Image.Image, list[d
     selection_retried = False
 
     for _ in range(12):
-        if is_fortress_activity(lines):
+        if fortress_activity_picture(image) or is_fortress_activity(lines):
             return image, lines
         strip = np.asarray(image.crop(strip_box), dtype=np.int16)
         settle_by = time.monotonic() + RECOVERY_SECONDS
@@ -2777,15 +2872,19 @@ def open_fortress_activity(target, ocr, stop_event) -> tuple[Image.Image, list[d
                 raise PageNotVerified("活动栏持续移动，标签未确认")
         if stop_event.is_set() or not target.foreground_is_game():
             raise InterruptedError()
-        lines = ocr(fresh)
+        if fortress_activity_picture(fresh):
+            return fresh, ocr(fresh)
+        point = fortress_tab_point(fresh, [])
+        if point is None:
+            lines = ocr(fresh)
+            if is_fortress_activity(lines):
+                return fresh, lines
+            point = fortress_tab_point(fresh, lines)
         if stop_event.is_set():
             raise InterruptedError()
-        if is_fortress_activity(lines):
-            return fresh, lines
-        point = fortress_tab_point(fresh, lines)
         if point is not None:
             def activity_location(image, lines):
-                if is_fortress_activity(lines):
+                if fortress_activity_picture(image) or is_fortress_activity(lines):
                     return "open"
                 fresh_point = fortress_tab_point(image, lines)
                 if fresh_point and abs(fresh_point[0] - point[0]) <= 16 and abs(fresh_point[1] - point[1]) <= 12:
@@ -2794,12 +2893,13 @@ def open_fortress_activity(target, ocr, stop_event) -> tuple[Image.Image, list[d
 
             try:
                 frame, location = _wait_alliance_page(
-                    target, ocr, stop_event, activity_location, "堡垒争夺标签位置未稳定")
+                    target, ocr, stop_event, activity_location, "堡垒争夺标签位置未稳定",
+                    identify_image=lambda image: activity_location(image, []))
                 if location == "tab":
                     tap_verified_transition(target, stop_event, frame, point)
                     frame, _ = _wait_alliance_page(
                         target, ocr, stop_event, lambda _im, current: is_fortress_activity(current),
-                        "堡垒争夺页面未确认")
+                        "堡垒争夺页面未确认", identify_image=fortress_activity_picture)
             except PageNotVerified:
                 if selection_retried:
                     raise
