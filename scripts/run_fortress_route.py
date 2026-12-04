@@ -89,8 +89,8 @@ def read_plan(path: Path) -> Plan:
             elif (not isinstance(kind, str) or kind not in fortress.TARGET_LIMITS
                     or (number is None and kind != "堡垒")
                     or (number is not None and (type(number) is not int or not 1 <= number <= fortress.TARGET_LIMITS[kind]))
-                    or mode not in ("单撞", "集结")):
-                raise ValueError(f"[{tag}] 堡垒选 1–12，要塞选 1–4，打法为单撞或集结")
+                    or mode not in ("单撞", "集结", fortress.UNSPECIFIED_TACTIC)):
+                raise ValueError(f"[{tag}] 堡垒选 1–12，要塞选 1–4，打法为单撞、集结或按安排")
             targets.append(fortress.target_text(kind, number, mode))
         rows.append((tag, "，".join(targets)))
     return Plan(device, index, round_start, data["take_keys"], fortress.parse_route(rows), start_at)
@@ -206,13 +206,9 @@ def check_capture(target: RouteCapture, ocr) -> None:
 
 
 def check_occupation(target, ocr, stop_event, station: dict) -> None:
-    frame, lines = fortress.open_fortress_activity(target, ocr, stop_event)
-    first = fortress.read_occupation(frame, lines, ocr)
-    first_registration = fortress.registration_matches(frame, lines, ocr, station)
-    _, frame, lines = fortress._alliance_frame(target, ocr, stop_event)
-    second = fortress.read_occupation(frame, lines, ocr)
-    if (first is None or first != second or not fortress.occupation_complete(first, station)
-            or not first_registration or not fortress.registration_matches(frame, lines, ocr, station)):
+    fortress.open_fortress_activity(target, ocr, stop_event)
+    occupied = fortress.verify_occupation_view(target, ocr, stop_event, station)
+    if not fortress.occupation_complete(occupied, station):
         raise ValueError("本站尚未核对到全部目标由指定联盟蓝色占领")
 
 

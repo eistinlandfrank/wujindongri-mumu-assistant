@@ -207,14 +207,22 @@ def resolve_targets(target, ocr, stop_event, run, station, save):
     station = fortress.resolved_station(run, station)
     if all(entry["number"] is not None for entry in station["targets"]):
         return station
-    fortress.open_fortress_activity(target, ocr, stop_event)
+    image, lines = fortress.open_fortress_activity(target, ocr, stop_event)
     tag = station["alliance"]
     all_registered = station["targets"][0]["kind"] == fortress.ALL_REGISTERED
     reader = fortress.read_registered_targets if all_registered else fortress.read_unique_fortress
     required = "全部报名目标" if all_registered else "唯一堡垒"
-    _, detected = fortress._wait_alliance_page(
-        target, ocr, stop_event, lambda image, lines: reader(image, lines, ocr),
-        f"[{tag}] 未确认{required}，请核对报名数量和可见卡片")
+    count = fortress.read_registered_count(image, lines, ocr)
+    if count is not None and count > len(fortress.TARGET_CARD_LEFTS):
+        cards, _ = fortress.scan_registration_carousel(target, ocr, stop_event, count)
+        forts = [number for kind, number in cards if kind == "堡垒"]
+        detected = cards if all_registered else forts[0] if len(forts) == 1 else None
+        if detected is None:
+            raise fortress.PageNotVerified(f"[{tag}] 未确认{required}，请在路线指定目标")
+    else:
+        _, detected = fortress._wait_alliance_page(
+            target, ocr, stop_event, lambda image, lines: reader(image, lines, ocr),
+            f"[{tag}] 未确认{required}，请核对报名数量和可见卡片")
     registered = run.setdefault("resolved_targets", {})
     previous = registered.get(tag)
     registered[tag] = [list(entry) for entry in detected] if all_registered else detected
@@ -239,12 +247,12 @@ def _occupation(target, ocr, stop_event, station, *, watch_march=None):
     def state(image, lines):
         occupied = fortress.read_occupation(image, lines, ocr)
         if occupied is not None:
+            count = fortress.read_registered_count(image, lines, ocr)
+            if count is not None and count > len(fortress.TARGET_CARD_LEFTS):
+                return "scan-cards", count
             if watch_march is not None:
                 registered = fortress.read_registered_targets(image, lines, ocr)
                 if registered is None:
-                    if (not station.get("all_registered")
-                            and fortress.explicit_overflow_matches(image, lines, ocr, required)):
-                        return "war", tuple(sorted(required & occupied))
                     return None
                 if not required <= set(registered) or (station.get("all_registered") and required != set(registered)):
                     return "registration-mismatch", registered
@@ -267,6 +275,15 @@ def _occupation(target, ocr, stop_event, station, *, watch_march=None):
                 target, ocr, stop_event, state, "堡垒争夺或相邻活动页未确认")
             if stop_event.is_set():
                 break
+            if action == "scan-cards":
+                registered, occupied = fortress.scan_registration_carousel(target, ocr, stop_event, point)
+                registered_set = set(registered)
+                if not required <= registered_set or (station.get("all_registered") and required != registered_set):
+                    action, point = "registration-mismatch", registered
+                elif required <= occupied:
+                    action = "occupied"
+                elif watch_march is not None:
+                    action, point = "war", tuple(sorted(required & occupied))
             if action == "occupied":
                 return True
             if action == "registration-mismatch":
@@ -409,7 +426,8 @@ def _scroll_war_list(target, stop_event, frame, *, up=True, wide=False):
     end = fortress.map_content_point((172, 308 if wide else 596), fortress.REFERENCE, frame)
     if not up:
         start, end = end, start
-    target.shell(["input", "swipe", *map(str, (*start, *end)), "260"], timeout=2)
+    duration_ms = 740 if wide else 540
+    target.shell(["input", "swipe", *map(str, (*start, *end, duration_ms))], timeout=2)
 
 
 def read_march_arrivals(target, ocr, stop_event, station, until, *, decide=None, on_rally=None):

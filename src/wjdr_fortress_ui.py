@@ -117,10 +117,10 @@ class FortressUI:
         self.fortress_notice.setTextFormat(Qt.TextFormat.PlainText)
         layout.addWidget(self.fortress_progress)
         layout.addWidget(self.fortress_notice)
-        self.fortress_forecast = QLabel()
-        self.fortress_forecast.setAccessibleDescription("行军和钥匙时间")
-        self.fortress_forecast.setWordWrap(True)
-        self.fortress_forecast.setTextFormat(Qt.TextFormat.PlainText)
+        self.fortress_forecast = QPlainTextEdit()
+        self.fortress_forecast.setAccessibleName("行军和钥匙时间")
+        self.fortress_forecast.setReadOnly(True)
+        self.fortress_forecast.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
         self.fortress_forecast.hide()
         layout.addWidget(self.fortress_forecast)
         self.fortress_appointments = self._fortress_appointment_list()
@@ -630,8 +630,14 @@ class FortressUI:
             if shown := preview or run:
                 self._fortress_show_route(shown)
         forecasts = march_forecast_summary(preview or run)
-        if self.fortress_forecast.text() != forecasts:
-            self.fortress_forecast.setText(forecasts)
+        if self.fortress_forecast.toPlainText() != forecasts:
+            scrollbar = self.fortress_forecast.verticalScrollBar()
+            position = scrollbar.value()
+            self.fortress_forecast.setPlainText(forecasts)
+            visible_rows = min(5, len(forecasts.splitlines()))
+            height = self.fortress_forecast.fontMetrics().lineSpacing() * visible_rows + 14
+            self.fortress_forecast.setFixedHeight(height)
+            scrollbar.setValue(position)
         self.fortress_forecast.setVisible(bool(forecasts))
         ready = bool(self.fortress_identity and not busy and preview is None)
         self.fortress_history_button.setEnabled(bool(self.fortress_identity))
@@ -796,20 +802,7 @@ class FortressUI:
         def check(target, run, ocr, save):
             stop = self._fortress_current_stop(run)
             stop = flow.resolve_targets(target, ocr, self.stop_event, run, stop, save)
-            observations = []
-            registrations = []
-            for _ in range(2):
-                image = fortress.normalize_frame(target.screenshot(timeout=6))
-                lines = ocr(image)
-                observations.append(fortress.read_occupation(image, lines, ocr))
-                registrations.append(fortress.registration_matches(image, lines, ocr, stop))
-            if any(observed is None for observed in observations):
-                raise ValueError("请打开常规活动 → 堡垒争夺，确保底部目标卡片完整可见")
-            if observations[0] != observations[1]:
-                raise ValueError("两次画面的占领状态不同，请等页面稳定后再检查")
-            observed = observations[0]
-            if not all(registrations):
-                raise ValueError("请核对报名数量和全部目标卡片")
+            observed = fortress.verify_occupation_view(target, ocr, self.stop_event, stop)
             if (not manual or stop.get("all_registered")) and not fortress.occupation_complete(observed, stop):
                 readable = "、".join(f"{kind}{number}" for kind, number in sorted(observed)) or "暂无"
                 raise ValueError(f"已读到蓝色占领：{readable}。请核对其余目标状态")

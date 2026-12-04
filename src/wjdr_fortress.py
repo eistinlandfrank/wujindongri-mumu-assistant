@@ -36,7 +36,7 @@ CLAIM_POINT = (336, 762)
 SOLO_INTERVAL = timedelta(minutes=3)
 KEY_MAIL_DELAY = timedelta(minutes=30)
 KEY_MARCH_GAP = timedelta(seconds=20)
-KEY_RETURN_LEAD = timedelta(seconds=20)
+KEY_RETURN_LEAD = timedelta(seconds=25)
 KEY_RALLY_PRIORITY = timedelta(minutes=5)
 VICTORY_MAIL_LEAD = timedelta(seconds=15)
 MARCH_TIME_TOLERANCE = timedelta(seconds=2)
@@ -1019,6 +1019,74 @@ def _registered_count(labels: list[str]) -> int | None:
     return None
 
 
+def _card_is_occupied(image: Image.Image, left: int) -> bool:
+    label = image.crop((left + 16, 979, left + 168, 1037))
+    red, green, blue = np.asarray(label, dtype=np.int16).transpose(2, 0, 1)
+    blue_text = (blue > 145) & (green - red > 46) & (blue - green > 34)
+    return bool(blue_text.sum() >= 45 and np.count_nonzero(blue_text.sum(axis=0) >= 2) >= 6
+                and np.count_nonzero(blue_text.sum(axis=1) >= 3) >= 4)
+
+
+def _visible_registration_cards(image: Image.Image, ocr):
+    # Match the artwork across the carousel. Only use cards whose number,
+    # artwork and status all fit inside the clipped viewport.
+    first, last = 25, 640
+    strip = np.asarray(image.crop((first + 34, 868, last - 32, 965)))
+    scores = {kind: cv2.matchTemplate(strip, art, cv2.TM_CCOEFF_NORMED)[0]
+              for kind, art in _target_art().items()}
+    cards = []
+    for kind, matches in scores.items():
+        other = scores["要塞" if kind == "堡垒" else "堡垒"]
+        peaks = np.flatnonzero((matches > .90) & (matches - other > .13))
+        while peaks.size:
+            peak = int(peaks[np.argmax(matches[peaks])])
+            left = first + peak
+            peaks = peaks[np.abs(peaks - peak) > 32]
+            white = _card_number_mask(image, left)
+            number = _target_number(white, ocr) if white.sum() >= 10 else None
+            if number is not None and 1 <= number <= TARGET_LIMITS[kind]:
+                cards.append((left, (kind, number), _card_is_occupied(image, left)))
+    if len({key for _, key, _ in cards}) != len(cards):
+        return ()
+    return tuple(sorted(cards))
+
+
+def scan_registration_carousel(target, ocr, stop_event, count: int):
+    """Read a wide registration list with same-page confirmation after every swipe."""
+    if not len(TARGET_CARD_LEFTS) < count <= 5:
+        raise ValueError("报名卡片数量超出可扫描范围")
+
+    def read_view(image, lines):
+        if read_registered_count(image, lines, ocr) == count:
+            return _visible_registration_cards(image, ocr)
+        return None
+
+    frame, view = _wait_alliance_page(target, ocr, stop_event, read_view, "未确认报名卡片及数量")
+    observed = {}
+    for start, end in ((537, 372), (139, 304)):
+        for _ in range(count - len(TARGET_CARD_LEFTS) + 2):
+            for _, key, occupied in view:
+                if key in observed and observed[key] != occupied:
+                    raise PageNotVerified("滑动时据点占领状态发生变化")
+                observed[key] = occupied
+            if len(observed) == count:
+                return tuple(sorted(observed)), {key for key, occupied in observed.items() if occupied}
+            if len(observed) > count:
+                raise PageNotVerified("识别出的报名据点超过页面数量")
+            if stop_event.is_set() or not target.foreground_is_game():
+                raise InterruptedError()
+            a = map_content_point((start, 915), REFERENCE, frame)
+            b = map_content_point((end, 915), REFERENCE, frame)
+            target.shell(["input", "swipe", *map(str, (*a, *b, 470))], timeout=5)
+            if stop_event.wait(.32):
+                raise InterruptedError()
+            frame, fresh = _wait_alliance_page(target, ocr, stop_event, read_view, "滑动后未确认报名卡片")
+            if fresh == view:
+                break
+            view = fresh
+    raise PageNotVerified(f"左右滑动后仅核对到 {len(observed)}/{count} 张报名卡片")
+
+
 def read_occupation(image: Image.Image, lines: list[dict], ocr) -> set[tuple[str, int]] | None:
     """Identify target cards that show the current alliance's blue occupation color."""
     if not is_fortress_activity(lines):
@@ -1028,11 +1096,7 @@ def read_occupation(image: Image.Image, lines: list[dict], ocr) -> set[tuple[str
         white = _card_number_mask(image, left)
         if white.sum() < 10:
             continue
-        label = image.crop((left + 16, 979, left + 168, 1037))
-        red, green, blue = np.asarray(label, dtype=np.int16).transpose(2, 0, 1)
-        blue_text = (blue > 145) & (green - red > 46) & (blue - green > 34)
-        if (blue_text.sum() < 45 or np.count_nonzero(blue_text.sum(axis=0) >= 2) < 6
-                or np.count_nonzero(blue_text.sum(axis=1) >= 3) < 4):
+        if not _card_is_occupied(image, left):
             continue
         kind = _target_kind(image, left)
         if not kind:
@@ -2346,6 +2410,29 @@ def registration_matches(image, lines, ocr, stop: dict) -> bool:
     return registered is not None and set(registered) == {
         (target["kind"], target["number"]) for target in stop["targets"]
     }
+
+
+def verify_occupation_view(target, ocr, stop_event, stop: dict):
+    _, image, lines = _alliance_frame(target, ocr, stop_event)
+    count = read_registered_count(image, lines, ocr)
+    if count is not None and count > len(TARGET_CARD_LEFTS):
+        registered, occupied = scan_registration_carousel(target, ocr, stop_event, count)
+        required = {(entry["kind"], entry["number"]) for entry in stop["targets"]}
+        if not required <= set(registered) or (stop.get("all_registered") and required != set(registered)):
+            raise PageNotVerified("路线目标与本轮报名不符")
+        return occupied
+
+    first = read_occupation(image, lines, ocr)
+    first_registered = registration_matches(image, lines, ocr, stop)
+    _, image, lines = _alliance_frame(target, ocr, stop_event)
+    second = read_occupation(image, lines, ocr)
+    if first is None or second is None:
+        raise PageNotVerified("请打开常规活动 → 堡垒争夺，确保底部目标卡片完整可见")
+    if first != second:
+        raise PageNotVerified("两次画面的占领状态不同，请等页面稳定后再检查")
+    if not first_registered or not registration_matches(image, lines, ocr, stop):
+        raise PageNotVerified("请核对报名数量和全部目标卡片")
+    return second
 
 
 def capture_reward(target, ocr) -> tuple[Image.Image, RewardMail | None]:
