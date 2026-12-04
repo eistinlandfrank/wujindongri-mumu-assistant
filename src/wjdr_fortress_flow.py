@@ -1357,20 +1357,23 @@ def _wait_for_key_mail_update(target, stop_event, settlements):
     return False
 
 
-def _key_visit(target, ocr, stop_event, run, tag, settlement, save, notify, on_timeout, rate, *, march_at=None):
+def _key_visit(target, ocr, stop_event, run, tag, settlement, save, notify, on_timeout, rate, *,
+               march_at=None, leave_now=False):
     cutoff = fortress.key_return_by(run, tag, settlement)
     payout = fortress.garrison_key_time(run, tag, settlement) or settlement
     arrival = _currently_returned(run, tag)
     if not arrival or fortress.parse_stamp(arrival) >= cutoff:
         prepare_at = cutoff - fortress.KEY_EXIT_PREPARATION
         delay = (prepare_at - datetime.now(fortress.SHANGHAI)).total_seconds()
-        if delay > 0 and run.get("current_alliance") not in (None, tag):
+        if leave_now:
+            notify(f"[{tag}] [{run['current_alliance']}] 的钥匙已领齐，直接返回等待联盟邮件")
+        elif delay > 0 and run.get("current_alliance") not in (None, tag):
             _, image, lines = fortress._alliance_frame(target, ocr, stop_event)
             if not fortress.is_unaffiliated_in_frame(image, lines, ocr):
                 notify(f"[{tag}] 等待钥匙返回窗口 · 预计 {cutoff - fortress.KEY_RETURN_LEAD:%H:%M:%S} 可以退盟")
                 if stop_event.wait(max(0, (prepare_at - datetime.now(fortress.SHANGHAI)).total_seconds())):
                     raise InterruptedError()
-        _visit(target, ocr, stop_event, run, tag, save, notify, on_timeout, rate, cutoff, key_return=True)
+        _visit(target, ocr, stop_event, run, tag, save, notify, on_timeout, rate, cutoff, key_return=not leave_now)
         arrived = datetime.now(fortress.SHANGHAI)
         run["returned"][tag] = fortress.format_stamp(arrived)
         save()
@@ -1457,11 +1460,11 @@ def run_route(target, ocr, stop_event, run, save, *, notify, on_timeout, rate=10
             due, tag = key_visit
             same_wait = run.get("key_waiting") == [fortress.format_stamp(due), tag]
             march = run.get("key_march_at") if same_wait else None
-            if march:
-                _key_visit(target, ocr, stop_event, run, tag, due, save, notify, on_timeout, rate,
-                           march_at=fortress.parse_stamp(march))
-            else:
-                _key_visit(target, ocr, stop_event, run, tag, due, save, notify, on_timeout, rate)
+            timing = {"march_at": fortress.parse_stamp(march)} if march else {}
+            current = run.get("current_alliance")
+            if not remaining_sites and not march and current != tag and current in run["keys"]:
+                timing["leave_now"] = True
+            _key_visit(target, ocr, stop_event, run, tag, due, save, notify, on_timeout, rate, **timing)
             active = None
             watch = None
             waiting_on_list = False
