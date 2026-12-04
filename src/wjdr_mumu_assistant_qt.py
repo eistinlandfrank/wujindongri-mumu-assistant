@@ -889,10 +889,13 @@ class MainWindow(FrontendLayout, ScoreboardUI, ScheduleUI, FortressUI, BearUI, Q
         auto_beast_rally: bool = False,
         all_auto_beast_rally: bool = False,
         interval_override: float | None = None,
+        *,
+        resume_fortress: bool = False,
     ) -> None:
         super().__init__()
         prepare_storage()
         self.preferred_device = preferred_device
+        self.resume_fortress_requested = resume_fortress
         self.auto_help_requested = auto_help
         self.all_auto_help_requested = all_auto_help
         self.auto_red_packet_requested = auto_red_packet
@@ -1128,7 +1131,11 @@ class MainWindow(FrontendLayout, ScoreboardUI, ScheduleUI, FortressUI, BearUI, Q
             self.signals.status.emit("●  请选择在线实例", "error")
             return
         self.signals.status.emit("●  已就绪", "ready")
-        if self.all_auto_daily_requested:
+        if self.resume_fortress_requested and selected == self.preferred_device:
+            self.resume_fortress_requested = False
+            identity = self.fortress_identity
+            QTimer.singleShot(0, lambda: self._resume_bound_fortress(selected, identity))
+        elif self.all_auto_daily_requested:
             self.all_auto_daily_requested = False
             QTimer.singleShot(250, lambda: self._start_all_instances("daily"))
         elif self.all_auto_beast_rally_requested:
@@ -4698,8 +4705,13 @@ def main() -> None:
     parser.add_argument("--daily-alliance-chests", action="store_true")
     parser.add_argument("--auto-beast-rally", action="store_true")
     parser.add_argument("--all-auto-beast-rally", action="store_true")
+    parser.add_argument("--resume-fortress", action="store_true", help="在指定实例接续已开始的堡垒跑盟")
     parser.add_argument("--interval", type=float, help="自动流程的点击 / 识别间隔（秒）")
     args = parser.parse_args()
+    if args.resume_fortress and (not args.device or any((
+            args.auto_help, args.all_auto_help, args.auto_red_packet, args.all_auto_red_packet,
+            args.auto_daily, args.all_auto_daily, args.auto_beast_rally, args.all_auto_beast_rally))):
+        parser.error("--resume-fortress 需要指定 --device，并且只能接续堡垒任务")
     if hasattr(Qt.ApplicationAttribute, "AA_EnableHighDpiScaling"):
         QApplication.setAttribute(Qt.ApplicationAttribute.AA_EnableHighDpiScaling, True)
     app = QApplication(sys.argv[:1])
@@ -4718,9 +4730,12 @@ def main() -> None:
         args.auto_beast_rally,
         args.all_auto_beast_rally,
         args.interval,
+        resume_fortress=args.resume_fortress,
     )
     window.daily_alliance_chests_check.setChecked(args.daily_alliance_chests)
     window.show()
+    if args.resume_fortress:
+        window._show_page(10)
     qa_page = os.environ.get("WJDR_QA_PAGE")
     if qa_page and qa_page.isdigit():
         window._show_page(min(int(qa_page), window.stack.count() - 1))

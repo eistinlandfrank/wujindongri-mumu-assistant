@@ -740,7 +740,7 @@ class FortressUI:
             f"{occupy} · 已登记领取 {count} 封{solo}{approval}{site_time}\n{timing}"
         )
 
-    def _fortress_worker(self, operation, *, scheduled=None) -> None:
+    def _fortress_worker(self, operation, *, scheduled=None, running_text="运行中") -> None:
         try:
             identity = self.fortress_identity
             if not identity or not self.adb or not self.adb.device or self.fortress_run is None:
@@ -770,7 +770,7 @@ class FortressUI:
                 finally:
                     self.signals.fortress_result.emit(identity, target.device, message)
 
-            self._start_worker(target.device, job, expected_identity=identity)
+            self._start_worker(target.device, job, expected_identity=identity, running_text=running_text)
         except (OSError, ValueError, RuntimeError) as exc:
             self.fortress_notice.setText(str(exc))
 
@@ -959,6 +959,16 @@ class FortressUI:
     def _fortress_application_timeout(self, identity: str, serial: str, message: str) -> None:
         self._fortress_result(identity, serial, message)
 
+    def _resume_bound_fortress(self, serial: str, identity: str | None) -> None:
+        if (self.closing.is_set() or not identity or self.fortress_identity != identity
+                or not self.adb or self.adb.device != serial):
+            return
+        run = self.fortress_run
+        if not run or fortress.parse_stamp(run["round_start"]) > datetime.now(fortress.SHANGHAI):
+            self.fortress_notice.setText("当前账号没有已开始的堡垒路线。")
+            return
+        self._fortress_start_flow()
+
     def _fortress_start_flow(self, *, scheduled=None) -> None:
         try:
             run = self.fortress_run
@@ -1013,7 +1023,7 @@ class FortressUI:
                     identity, target.device, message),
             )
 
-        self._fortress_worker(auto, scheduled=scheduled)
+        self._fortress_worker(auto, scheduled=scheduled, running_text="跑堡垒中")
 
     def _fortress_continue_clicking(self) -> None:
         try:
