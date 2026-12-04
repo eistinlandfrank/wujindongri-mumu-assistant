@@ -43,6 +43,7 @@ def appointment_summary(jobs):
         f" · {' → '.join(stop['alliance'] for stop in job['route'])}"
         f" · {schedules.STATES[job['state']]}"
         + (f" · 单兵上车 {'、'.join(tags)}" if (tags := job.get("fortress_rally_joins")) else "")
+        + (" · 核对驻防" if job.get("fortress_check_garrison") else "")
         for job in jobs)
     return f"堡垒预约（北京时间）\n{rows}"
 
@@ -82,6 +83,8 @@ def march_forecast_summary(run):
         line = f"[{tag}] {target} · {detail}"
         if run.get("take_keys", True):
             due = stamp + fortress.KEY_MAIL_DELAY
+            if key_label == "钥匙时间" and (checked := fortress.garrison_key_time(run, tag, due)) is not None:
+                due, key_label = checked, "驻防归零 / 钥匙时间"
             line += f" · {key_label} {due:%H:%M:%S}"
         lines.append(line)
     return "\n".join(lines)
@@ -168,6 +171,9 @@ class FortressUI:
         self.fortress_take_keys = QCheckBox("拿钥匙")
         self.fortress_take_keys.setChecked(True)
         fields.addWidget(self.fortress_take_keys)
+        self.fortress_check_garrison = QCheckBox("检查驻防是否跳车")
+        self.fortress_check_garrison.setToolTip("集结行军观察最多 30 秒，有安全空档时核对前站的驻防和钥匙时间")
+        fields.addWidget(self.fortress_check_garrison)
         fields.addStretch()
         layout.addLayout(fields)
 
@@ -510,6 +516,7 @@ class FortressUI:
         self.fortress_notice.clear()
         self.fortress_run = None
         self.fortress_take_keys.setChecked(True)
+        self.fortress_check_garrison.setChecked(False)
         try:
             self.fortress_run = fortress.load_run(identity) if identity else None
         except (OSError, ValueError) as exc:
@@ -525,6 +532,7 @@ class FortressUI:
     def _fortress_show_route(self, run: dict) -> None:
         self.fortress_table.setRowCount(0)
         self.fortress_take_keys.setChecked(run.get("take_keys", True))
+        self.fortress_check_garrison.setChecked(run.get("check_garrison", False))
         for stop in run["route"]:
             targets = "，".join(fortress.target_text(**target) for target in stop["targets"])
             self._fortress_add_row(stop["alliance"], targets,
@@ -565,6 +573,7 @@ class FortressUI:
             since = self._fortress_round_stamp()
             run = fortress.new_run(route, since)
             run["take_keys"] = self.fortress_take_keys.isChecked()
+            run["check_garrison"] = self.fortress_check_garrison.isChecked()
             run["rally_joins"] = self._fortress_edited_rally_joins(run["route"])
             previous = self.fortress_run
             if previous:
@@ -584,6 +593,7 @@ class FortressUI:
                     existing = deepcopy(previous)
                     existing["route"] = run["route"]
                     existing["take_keys"] = run["take_keys"]
+                    existing["check_garrison"] = run["check_garrison"]
                     existing["rally_joins"] = run["rally_joins"]
                     self._fortress_store(existing)
                     self.fortress_notice.setText("路线已保存，本轮进度和截止时间已保留。")
@@ -665,7 +675,7 @@ class FortressUI:
         ready = bool(self.fortress_identity and not busy and preview is None)
         self.fortress_history_button.setEnabled(bool(self.fortress_identity))
         for widget in (self.fortress_table, self.fortress_round_date, *self.fortress_round_time,
-                       self.fortress_take_keys, *self.fortress_editor_buttons):
+                       self.fortress_take_keys, self.fortress_check_garrison, *self.fortress_editor_buttons):
             widget.setEnabled(ready)
         for button in self.fortress_action_buttons:
             button.setEnabled(ready and run is not None)
@@ -1002,7 +1012,7 @@ class FortressUI:
             if scheduled:
                 if fortress.load_run(identity) != run:
                     raise ValueError("预约后路线或时间已改动，请重新预约")
-                if "fortress_take_keys" in scheduled or "fortress_rally_joins" in scheduled:
+                if {"fortress_take_keys", "fortress_rally_joins", "fortress_check_garrison"} & scheduled.keys():
                     scheduled = dict(scheduled, fortress_take_keys=scheduled.get(
                         "fortress_take_keys", run.get("take_keys", True)))
                     stamp = datetime.fromtimestamp(scheduled["run_at"], fortress.SHANGHAI)
@@ -1013,13 +1023,15 @@ class FortressUI:
                 edited = fortress.new_run(self._fortress_edited_route(), self._fortress_round_stamp())
                 if (edited["round_start"] != run["round_start"] or edited["route"] != run["route"]
                         or self.fortress_take_keys.isChecked() != run.get("take_keys", True)
+                        or self.fortress_check_garrison.isChecked() != run.get("check_garrison", False)
                         or self._fortress_edited_rally_joins(edited["route"]) != run.get("rally_joins", [])):
-                    raise ValueError("路线、开始时间、拿钥匙或单兵上车设置有改动，请先保存路线")
+                    raise ValueError("路线、开始时间或跑盟选项有改动，请先保存路线")
                 if stamp > datetime.now(fortress.SHANGHAI):
                     label = f"#{identity.split(':')[1]} · {self._masked_account_label(identity)}"
                     schedules.add_job(identity, self.adb.device, label, stamp.timestamp(),
                                       task="fortress_route", route=run["route"], path=self.schedule_path,
                                       fortress_take_keys=run.get("take_keys", True),
+                                      fortress_check_garrison=run.get("check_garrison", False),
                                       fortress_rally_joins=run.get("rally_joins", []))
                     self._refresh_schedule_table()
                     self.fortress_notice.setText(

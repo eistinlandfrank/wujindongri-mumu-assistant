@@ -46,6 +46,7 @@ def add_job(identity: str, device: str, label: str, run_at: float, *,
             task: str = "beast_rally", route: list[dict] | None = None,
             fortress_take_keys: bool | None = None,
             fortress_rally_joins: list[str] | None = None,
+            fortress_check_garrison: bool | None = None,
             bear: dict | None = None,
             now: float | None = None, path: Path = SCHEDULE_FILE) -> dict:
     now = time.time() if now is None else now
@@ -57,6 +58,9 @@ def add_job(identity: str, device: str, label: str, run_at: float, *,
         raise ValueError("请确认预约任务及路线")
     if fortress_take_keys is not None and (task != "fortress_route" or type(fortress_take_keys) is not bool):
         raise ValueError("仅堡垒路线预约可保存拿钥匙选项")
+    if fortress_check_garrison is not None and (
+            task != "fortress_route" or type(fortress_check_garrison) is not bool):
+        raise ValueError("仅堡垒路线预约可保存驻防核对选项")
     if fortress_rally_joins is not None:
         if task != "fortress_route":
             raise ValueError("仅堡垒路线预约可保存单兵上车")
@@ -86,6 +90,8 @@ def add_job(identity: str, device: str, label: str, run_at: float, *,
             job["fortress_take_keys"] = fortress_take_keys
         if fortress_rally_joins is not None:
             job["fortress_rally_joins"] = fortress_rally_joins
+        if fortress_check_garrison is not None:
+            job["fortress_check_garrison"] = fortress_check_garrison
     if task == "bear":
         job.update(bear=bear, series=job["id"], note="北京时间 20:30，隔两天启动；不会唤醒电脑")
     jobs.append(job)

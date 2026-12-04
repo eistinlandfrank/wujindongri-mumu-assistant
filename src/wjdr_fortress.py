@@ -186,16 +186,22 @@ def run_from_schedule(previous: dict, job: dict) -> dict:
         raise ValueError("预约的堡垒路线格式异常") from exc
     run = new_run(route, stamp)
     joins = rally_join_tags(run["route"], job.get("fortress_rally_joins", []))
+    check_garrison = job.get("fortress_check_garrison", False)
+    if type(check_garrison) is not bool:
+        raise ValueError("预约的驻防核对选项无效")
     if run["route"] != job["route"] or previous["round_start"] > run["round_start"]:
         raise ValueError("预约路线无效或当前已保存更晚的路线")
     if previous["round_start"] == run["round_start"]:
         if (run["route"] != previous["route"] or take_keys != previous.get("take_keys", True)
-                or joins != previous.get("rally_joins", [])):
-            raise ValueError("本轮已保存的路线、拿钥匙或单兵上车设置与预约不同")
+                or joins != previous.get("rally_joins", [])
+                or check_garrison != previous.get("check_garrison", False)):
+            raise ValueError("本轮已保存的路线或选项与预约不同")
         return previous
     run["applications"] = {tag: record for tag, record in previous.get("applications", {}).items()
                            if record["state"] != "joined"}
     run["take_keys"] = take_keys
+    if check_garrison:
+        run["check_garrison"] = True
     if joins:
         run["rally_joins"] = joins
     if previous.get("key_time_accounts"):
@@ -274,12 +280,14 @@ def return_deadline(run: dict, alliance: str, reference: dict[str, str] | None =
     reference = reference_key_times(run) if reference is None else reference
     shared = run.get("key_reference_victories", {}).get(alliance, ())
     if alliance in reference and not shared:
-        return parse_stamp(reference[alliance]) + KEY_MAIL_DELAY
+        due = parse_stamp(reference[alliance]) + KEY_MAIL_DELAY
+        return garrison_key_time(run, alliance, due) or due
     stamps = [victory_stamp(stamp) for stamp in run["mail"].get(alliance, {})]
     stamps += [parse_stamp(stamp) for stamp in shared]
     if alliance in reference:
         stamps.append(parse_stamp(reference[alliance]))
-    return min(stamps) + KEY_MAIL_DELAY if stamps else None
+    estimates = (stamp + KEY_MAIL_DELAY for stamp in stamps)
+    return min((garrison_key_time(run, alliance, due) or due for due in estimates), default=None)
 
 
 def _key_settlement_counts(run, alliance):
@@ -317,15 +325,33 @@ def key_windows(run: dict) -> list[tuple[datetime, str]]:
         return []
     reference = reference_key_times(run)
     tags = run["mail"].keys() | reference.keys() | run.get("key_reference_victories", {}).keys()
-    return sorted((due, tag) for tag in tags for due in pending_key_settlements(run, tag, reference))
+    windows = [(due, tag) for tag in tags for due in pending_key_settlements(run, tag, reference)]
+    return sorted(windows, key=lambda item: (garrison_key_time(run, item[1], item[0]) or item[0], *item))
 
 
 def key_return_by(run: dict, tag: str, settlement: datetime) -> datetime:
+    checked = garrison_key_time(run, tag, settlement)
+    if checked is not None:
+        return checked
     # A linked account can have an earlier, confirmed clock for the first return.
     reference = reference_key_times(run)
     if tag in reference and settlement == key_settlements(run, tag, reference)[0]:
         return min(settlement, parse_stamp(reference[tag]) + KEY_MAIL_DELAY)
     return settlement
+
+
+def garrison_key_time(run, tag, settlement):
+    if not run.get("check_garrison", False):
+        return None
+    record = run.get("garrison_keys", {}).get(tag, {}).get(format_stamp(settlement))
+    return parse_stamp(record["due"]) if record else None
+
+
+def garrison_settlement_for_target(run, tag, name):
+    if run.get("check_garrison", False):
+        return next((parse_stamp(stamp) for stamp, info in run.get("garrison_keys", {}).get(tag, {}).items()
+                     if info["target"] == name), None)
+    return None
 
 
 def corresponding_settlement(settlements, sent):

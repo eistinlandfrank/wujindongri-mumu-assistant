@@ -41,12 +41,14 @@ class Plan:
     stops: tuple[fortress.Stop, ...]
     start_at: datetime | None = None
     rally_joins: tuple[str, ...] = ()
+    check_garrison: bool = False
 
 
 def read_plan(path: Path) -> Plan:
     data = json.loads(path.read_text(encoding="utf-8-sig"))
     fields = {"device", "mumu_index", "round_start", "take_keys", "stops"}
-    if not isinstance(data, dict) or not fields <= data.keys() or data.keys() - fields - {"capture", "start_at", "rally_joins"}:
+    optional = {"capture", "start_at", "rally_joins", "check_garrison"}
+    if not isinstance(data, dict) or not fields <= data.keys() or data.keys() - fields - optional:
         raise ValueError("配置需包含 device、mumu_index、round_start、take_keys 和 stops")
     device = data["device"]
     index = data["mumu_index"]
@@ -56,6 +58,9 @@ def read_plan(path: Path) -> Plan:
         raise ValueError("mumu_index 必须是 MuMu 实例编号")
     if type(data["take_keys"]) is not bool:
         raise ValueError("take_keys 必须是 true 或 false")
+    check_garrison = data.get("check_garrison", False)
+    if type(check_garrison) is not bool:
+        raise ValueError("check_garrison 必须是 true 或 false")
     if data.get("capture", "ipc") != "ipc":
         raise ValueError("capture 只支持 ipc，也可省略")
     start = data["round_start"]
@@ -97,7 +102,7 @@ def read_plan(path: Path) -> Plan:
     stops = fortress.parse_route(rows)
     route = fortress.new_run(stops, round_start)["route"]
     joins = fortress.rally_join_tags(route, data.get("rally_joins", []))
-    return Plan(device, index, round_start, data["take_keys"], stops, start_at, tuple(joins))
+    return Plan(device, index, round_start, data["take_keys"], stops, start_at, tuple(joins), check_garrison)
 
 
 def print_plan(plan: Plan) -> None:
@@ -108,6 +113,8 @@ def print_plan(plan: Plan) -> None:
     print("钥匙返回 " + ("开启" if plan.take_keys else "关闭"))
     if plan.rally_joins:
         print("单兵上车 " + "、".join(plan.rally_joins))
+    if plan.check_garrison:
+        print("检查驻防是否跳车 · 开启")
     print("截图 MuMu IPC")
     for index, stop in enumerate(plan.stops, 1):
         targets = "、".join(fortress.target_text(t.kind, t.number, t.mode) for t in stop.targets)
@@ -154,6 +161,10 @@ def route_state(plan: Plan, previous: dict | None) -> dict:
                 tag: record for tag, record in prior_actions.items() if record["state"] != "joined"
             })
     run["take_keys"] = plan.take_keys
+    if plan.check_garrison:
+        run["check_garrison"] = True
+    else:
+        run.pop("check_garrison", None)
     if plan.rally_joins:
         run["rally_joins"] = list(plan.rally_joins)
     else:
