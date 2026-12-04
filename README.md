@@ -63,17 +63,23 @@ python scripts/run_bear_rallies.py --mumu-index 2 --combined --event-end 21:35
 
 在「定时启动」选择「领取体力补给」并确认绑定账号。预约只执行一次；账号忙时最多等 5 分钟。流程仅处理「丰盛的招待」免费领取行，并在领取后核对体力到账。F8 可取消尚未启动的预约。
 
+### 版本与交付命名
+
+应用版本按 `MAJOR.MINOR.PATCH`。源码分支使用 `main`，发布标签使用 `vX.Y.Z`，便携附件使用 `WJDRMuMuAssistant_vX.Y.Z_Portable.exe`。每个交付版本记录 Git 提交和 SHA-256。已有交付版本的包固定保存，新交付内容使用新版本号。候选构建用版本、构建时间和提交号标记暂存路径。
+
 ### 编译便携版
 
 编译便携版需要 PyInstaller 和 Windows .NET Framework 的 C# 编译器。在仓库目录执行以下命令。
 
 ```powershell
 python -m pip install pyinstaller
-.\packaging\build_release.ps1 -OutputRoot release
-.\packaging\build_portable.ps1 -OutputRoot release -SkipRuntime
+$version = [regex]::Match((Get-Content src/wjdr_backend.py -Raw), '(?m)^APP_VERSION = "(\d+\.\d+\.\d+)"').Groups[1].Value
+$build = "work/builds/v$version/$(Get-Date -Format 'yyyyMMdd-HHmmss-fff')-$(git rev-parse --short=8 HEAD)"
+.\packaging\build_release.ps1 -OutputRoot $build
+.\packaging\build_portable.ps1 -OutputRoot $build -SkipRuntime
 ```
 
-输出为 `release/WJDRMuMuAssistant_vX.Y.Z_Portable.exe`。升级版本号时同步修改 `src/wjdr_backend.py` 的 `APP_VERSION` 和 `packaging/version_info.txt`。封装会校验运行目录的版本、代码和素材。
+暂存结果为 `$build/WJDRMuMuAssistant_vX.Y.Z_Portable.exe`。升级版本号时同步修改 `src/wjdr_backend.py` 的 `APP_VERSION` 和 `packaging/version_info.txt`。封装会校验运行目录的版本、代码和素材。
 
 ## 批准稳定版推送
 

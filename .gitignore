@@ -20,3 +20,7 @@ SHA256.txt
 
 # Local-only legacy/test materials containing environment-specific notes
 wjdr_mumu_assistant.py
+
+# Versioned local staging and deliverables
+work/builds/
+releases/
