@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from datetime import datetime, timedelta
+from math import ceil
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import time
@@ -652,9 +653,13 @@ class FortressUI:
             scrollbar = self.fortress_forecast.verticalScrollBar()
             position = scrollbar.value()
             self.fortress_forecast.setPlainText(forecasts)
-            visible_rows = min(5, len(forecasts.splitlines()))
-            height = self.fortress_forecast.fontMetrics().lineSpacing() * visible_rows + 14
-            self.fortress_forecast.setFixedHeight(height)
+            if forecasts:
+                self.fortress_forecast.ensurePolished()
+                visible_rows = min(5, len(forecasts.splitlines()))
+                frame = 2 * self.fortress_forecast.frameWidth()
+                margins = ceil(2 * self.fortress_forecast.document().documentMargin())
+                height = self.fortress_forecast.fontMetrics().lineSpacing() * visible_rows + frame + margins + 2
+                self.fortress_forecast.setFixedHeight(height)
             scrollbar.setValue(position)
         self.fortress_forecast.setVisible(bool(forecasts))
         ready = bool(self.fortress_identity and not busy and preview is None)
