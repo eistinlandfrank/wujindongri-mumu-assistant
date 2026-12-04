@@ -1005,7 +1005,7 @@ def read_unique_fortress(image, lines, ocr) -> int | None:
 
 
 def read_registered_count(image, lines, ocr) -> int | None:
-    if not is_fortress_activity(lines):
+    if not (fortress_activity_picture(image) or is_fortress_activity(lines)):
         return None
     box = (277, 782, 397, 814)
     labels = _text_in(lines, box)
@@ -1146,7 +1146,7 @@ def scan_registration_carousel(target, ocr, stop_event, count: int):
 
 def read_occupation(image: Image.Image, lines: list[dict], ocr) -> set[tuple[str, int]] | None:
     """Identify target cards that show the current alliance's blue occupation color."""
-    if not is_fortress_activity(lines):
+    if not (fortress_activity_picture(image) or is_fortress_activity(lines)):
         return None
     occupied = set()
     for left in TARGET_CARD_LEFTS:
@@ -2885,18 +2885,18 @@ def open_fortress_activity(target, ocr, stop_event) -> tuple[Image.Image, list[d
         if point is not None:
             def activity_location(image, lines):
                 if fortress_activity_picture(image) or is_fortress_activity(lines):
-                    return "open"
+                    return "open", None
                 fresh_point = fortress_tab_point(image, lines)
-                if fresh_point and abs(fresh_point[0] - point[0]) <= 16 and abs(fresh_point[1] - point[1]) <= 12:
-                    return "tab"
+                if fresh_point:
+                    return "tab", fresh_point
                 return None
 
             try:
-                frame, location = _wait_alliance_page(
+                frame, (location, current_point) = _wait_alliance_page(
                     target, ocr, stop_event, activity_location, "堡垒争夺标签位置未稳定",
                     identify_image=lambda image: activity_location(image, []))
                 if location == "tab":
-                    tap_verified_transition(target, stop_event, frame, point)
+                    tap_verified_transition(target, stop_event, frame, current_point)
                     frame, _ = _wait_alliance_page(
                         target, ocr, stop_event, lambda _im, current: is_fortress_activity(current),
                         "堡垒争夺页面未确认", identify_image=fortress_activity_picture)
@@ -2910,7 +2910,7 @@ def open_fortress_activity(target, ocr, stop_event) -> tuple[Image.Image, list[d
                 continue
             image = normalize_frame(frame)
             return image, ocr(image)
-        if not is_regular_activity(lines):
+        if not (regular_activity_picture(fresh) or is_regular_activity(lines)):
             break
         tabs = _text_in(lines, (35, 131, 655, 170))
         before_target = any(label in {"日历", "全军参战", "全军參战", "联盟争霸赛"} for label in tabs)

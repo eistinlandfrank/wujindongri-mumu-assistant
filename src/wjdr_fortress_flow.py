@@ -272,9 +272,8 @@ def _occupation(target, ocr, stop_event, station, *, watch_march=None):
                 return "war", tuple(sorted(required & occupied))
             point = _refresh_tab_point(image, lines, ocr)
             return ("navigate", point) if point else ("observe", None)
-        if fortress.is_regular_activity(lines):
-            point = fortress.fortress_tab_point(image, lines)
-            return ("navigate", point) if point else ("find-fortress", None)
+        if fortress.regular_activity_picture(image) or fortress.is_regular_activity(lines):
+            return "find-fortress", None
         return None
 
     while not stop_event.is_set():
