@@ -697,6 +697,20 @@ def _mail_detail_stamp(image, lines, ocr):
                 pass
             if local_stamp is not None and (sent is None or local_stamp == sent):
                 return local_stamp
+        pale_stamp = image.crop((384, 114, 640, 150)).convert("RGB")
+        pixels = np.asarray(pale_stamp, dtype=np.int16)
+        bright, dark = pixels.max(axis=2), pixels.min(axis=2)
+        glyphs = (dark >= 215) & (bright - dark < 38)
+        if 0.02 < glyphs.mean() < 0.45:
+            mask = Image.fromarray(np.where(glyphs, 0, 255).astype(np.uint8)).convert("RGB")
+            stencil = ImageOps.expand(mask.resize((1024, 144), Image.Resampling.LANCZOS), border=20, fill="white")
+            try:
+                filtered = parse_stamp(embedded_text(ocr, stencil) or "")
+            except ValueError:
+                pass
+            else:
+                if (sent is None or filtered == sent) and (local_stamp is None or filtered == local_stamp):
+                    return filtered
         for scale, resample, border in ((3, Image.Resampling.LANCZOS, 0),
                                         (3, Image.Resampling.LANCZOS, 18),
                                         (4, Image.Resampling.NEAREST, 18)):

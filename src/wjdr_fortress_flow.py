@@ -1162,8 +1162,11 @@ def claim_key_mail(target, ocr, stop_event, run, tag, save, *, settlement=None, 
     fast = fast or fortress.control_reward_banner_visible(image)
     fresh_detail = False
     current = fortress.read_control_reward(image, lines, ocr)
+    details = fortress.reward_detail_titles(lines)
+    if current is None and details == {fortress.CONTROL_MAIL}:
+        raise fortress.PageNotVerified("钥匙邮件详情和右上角时间未确认")
     if ((current and not outstanding(current.target, current.stamp))
-            or (current is None and fortress.reward_detail_titles(lines) - {fortress.CONTROL_MAIL})):
+            or (current is None and details - {fortress.CONTROL_MAIL})):
         _detail_back(target, ocr, stop_event)
         _, image, lines = fortress._alliance_frame(target, ocr, stop_event)
         current = None
