@@ -1156,6 +1156,45 @@ def alliance_exit_point(lines: list[dict]) -> tuple[int, int] | None:
     return visible[0] if len(visible) == 1 else None
 
 
+@lru_cache(maxsize=2)
+def _alliance_exit_template(name):
+    with Image.open(resource_path(f"assets/fortress_alliance_{name}.png")) as image:
+        return np.asarray(image.convert("L"))
+
+
+def _match_alliance_exit_template(image, box, template):
+    region = np.asarray(image.crop(box).convert("L"))
+    scores = cv2.matchTemplate(region, template, cv2.TM_CCOEFF_NORMED)
+    _, score, _, (x, y) = cv2.minMaxLoc(scores)
+    return (box[0] + x, box[1] + y) if score >= 0.82 else None
+
+
+def _visible_alliance_exit_button(image, box, template):
+    position = _match_alliance_exit_template(image, box, template)
+    if position is None:
+        return False
+    x, y = position
+    height, width = template.shape
+    red, green, blue = np.asarray(image.crop((x, y, x + width, y + height)), dtype=np.int16).transpose(2, 0, 1)
+    # An overlay may dim the original button without breaking its grayscale match.
+    return ((red >= 220) & (red - green >= 65) & (green - blue >= 35)).mean() >= 0.45
+
+
+def alliance_exit_in_frame(image: Image.Image) -> tuple[int, int] | None:
+    if _match_alliance_exit_template(image, (66, 5, 178, 68),
+                                     _alliance_exit_template("management_title")) is None:
+        return None
+    button = _alliance_exit_template("exit_button")
+    # The management menu can add rows for alliance roles and move the exit to the left.
+    regions = (
+        ((347, 355, 583, 448), (510, 402)),
+        ((37, 475, 273, 567), (179, 520)),
+        ((37, 712, 273, 804), (179, 757)),
+    )
+    matches = [point for box, point in regions if _visible_alliance_exit_button(image, box, button)]
+    return matches[0] if len(matches) == 1 else None
+
+
 def is_alliance_settings(lines: list[dict]) -> bool:
     return alliance_exit_point(lines) is not None
 
@@ -1531,7 +1570,7 @@ def _alliance_frame(target, ocr, stop_event):
         raise InterruptedError()
     frame = target.screenshot(timeout=6)
     image = normalize_frame(frame)
-    return frame, image, ocr(image)
+    return frame, image, ocr(image) if ocr is not None else []
 
 
 class PageNotVerified(ValueError):
@@ -1647,7 +1686,7 @@ def prepare_alliance_route(target, ocr, stop_event, tag: str, *, leave_current: 
         current = read_joined_in_frame(image, lines, ocr)
         if current:
             return ("member", current)
-        if is_alliance_settings(lines):
+        if alliance_exit_in_frame(image):
             return ("management", None)
         if is_game_root(lines):
             return ("root", None)
@@ -1702,8 +1741,8 @@ def prepare_alliance_route(target, ocr, stop_event, tag: str, *, leave_current: 
     if not leave_current:
         raise ValueError(f"当前仍在 [{current}]。请退出当前联盟，或使用「退盟并去本站」")
 
-    def management_exit(_image, lines):
-        return alliance_exit_point(lines)
+    def management_exit(image, _lines):
+        return alliance_exit_in_frame(image)
 
     def after_exit(image, lines):
         if is_unaffiliated_in_frame(image, lines, ocr):
@@ -1715,7 +1754,7 @@ def prepare_alliance_route(target, ocr, stop_event, tag: str, *, leave_current: 
         return None
 
     def locate_management(image, lines):
-        point = alliance_exit_point(lines)
+        point = management_exit(image, lines)
         if point:
             return "management", point
         if (read_joined_in_frame(image, lines, ocr) == current
@@ -1730,14 +1769,14 @@ def prepare_alliance_route(target, ocr, stop_event, tag: str, *, leave_current: 
         tap(frame, (488, 1126))
         try:
             frame, exit_point = _wait_alliance_page(
-                target, ocr, stop_event, management_exit, "联盟管理页面的退出按钮未确认")
+                target, None, stop_event, management_exit, "联盟管理页面的退出按钮未确认")
         except PageNotVerified:
             frame, (page, exit_point) = _wait_alliance_page(
                 target, ocr, stop_event, locate_management, "退盟入口无法确认，保持当前联盟")
             if page == "overview":
                 tap(frame, (488, 1126))
                 frame, exit_point = _wait_alliance_page(
-                    target, ocr, stop_event, management_exit, "联盟管理页面的退出按钮未确认")
+                    target, None, stop_event, management_exit, "联盟管理页面的退出按钮未确认")
         tap_verified_transition(target, stop_event, frame, exit_point)
         frame = wait_for(can_confirm_alliance_exit, "退盟确认页或确认按钮未就绪")
         if exit_cutoff is None:
@@ -1758,7 +1797,7 @@ def prepare_alliance_route(target, ocr, stop_event, tag: str, *, leave_current: 
                 break
             tap(frame, (200, 726))
             frame, _ = _wait_alliance_page(
-                target, ocr, stop_event, management_exit, "取消退盟后未确认管理页面")
+                target, None, stop_event, management_exit, "取消退盟后未确认管理页面")
             frame, still_member = read_member_from_management(frame)
             if still_member != current:
                 raise PageNotVerified("取消退盟后，当前联盟与退盟前不一致")
