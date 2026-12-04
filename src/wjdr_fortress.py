@@ -137,10 +137,10 @@ def parse_stamp(text: str) -> datetime:
 
 def parse_cropped_mail_stamp(text: str) -> datetime:
     text = unicodedata.normalize("NFKC", text).strip()
-    # The header OCR can separate clock fields with spaces when it misses both colons.
+    # Header OCR can replace either clock separator with whitespace.
     match = re.fullmatch(
         r"([0-9]{4}\s*[-–—一.·]\s*[0-9]{2}\s*[-–—一.·]\s*[0-9]{2})\s+"
-        r"([0-9]{2})\s+([0-9]{2})\s+([0-9]{2})", text)
+        r"([0-9]{2})(?:\s*:\s*|\s+)([0-9]{2})(?:\s*:\s*|\s+)([0-9]{2})", text)
     if match:
         date, hour, minute, second = match.groups()
         text = f"{date} {hour}:{minute}:{second}"
