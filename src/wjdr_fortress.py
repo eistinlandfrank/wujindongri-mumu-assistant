@@ -163,6 +163,16 @@ def new_run(stops: tuple[Stop, ...], round_start: datetime) -> dict:
     }
 
 
+def rally_join_tags(route: list[dict], tags) -> list[str]:
+    if not isinstance(tags, (list, tuple)) or any(not isinstance(tag, str) for tag in tags):
+        raise ValueError("单兵上车设置格式异常")
+    eligible = {station["alliance"] for station in route
+                if any(item["mode"] in {"集结", UNSPECIFIED_TACTIC} for item in station["targets"])}
+    if len(set(tags)) != len(tags) or any(tag not in eligible for tag in tags):
+        raise ValueError("只能给包含「集结」或「按安排」目标的站点启用单兵上车")
+    return list(tags)
+
+
 def run_from_schedule(previous: dict, job: dict) -> dict:
     stamp = datetime.fromtimestamp(job["run_at"], SHANGHAI)
     take_keys = job["fortress_take_keys"]
@@ -174,15 +184,19 @@ def run_from_schedule(previous: dict, job: dict) -> dict:
     except (KeyError, TypeError) as exc:
         raise ValueError("预约的堡垒路线格式异常") from exc
     run = new_run(route, stamp)
+    joins = rally_join_tags(run["route"], job.get("fortress_rally_joins", []))
     if run["route"] != job["route"] or previous["round_start"] > run["round_start"]:
         raise ValueError("预约路线无效或当前已保存更晚的路线")
     if previous["round_start"] == run["round_start"]:
-        if run["route"] != previous["route"] or take_keys != previous.get("take_keys", True):
-            raise ValueError("本轮已保存的路线或拿钥匙选项与预约不同")
+        if (run["route"] != previous["route"] or take_keys != previous.get("take_keys", True)
+                or joins != previous.get("rally_joins", [])):
+            raise ValueError("本轮已保存的路线、拿钥匙或单兵上车设置与预约不同")
         return previous
     run["applications"] = {tag: record for tag, record in previous.get("applications", {}).items()
                            if record["state"] != "joined"}
     run["take_keys"] = take_keys
+    if joins:
+        run["rally_joins"] = joins
     if previous.get("key_time_accounts"):
         run["key_time_accounts"] = list(previous["key_time_accounts"])
     return run
@@ -393,7 +407,8 @@ def load_run(identity: str, path: Path = PROFILE_PATH) -> dict | None:
 
 def has_run_progress(run: dict) -> bool:
     if any(run.get(key) for key in ("scheduled_start", "index", "occupied", "mail", "last_solo",
-                                    "returned", "keys", "resolved_targets", "march_forecast", "key_reference_victories")):
+                                    "returned", "keys", "resolved_targets", "march_forecast", "key_reference_victories",
+                                    "rally_boardings")):
         return True
     round_start = parse_stamp(run["round_start"]).timestamp()
     return any(entry.get("started_at", 0) >= round_start
@@ -750,6 +765,11 @@ def fortress_marches(image, lines, ocr, *, tab="集结", phase="行军中") -> t
         return None
     if tab == "单人":
         return _solo_fortress_marches(image, lines, ocr)
+    readings = _fortress_rally_readings(image, lines, ocr, phase)
+    return tuple(sorted((name, seconds) for name, seconds, _, _ in readings)) if readings is not None else None
+
+
+def _fortress_rally_readings(image, lines, ocr, phase):
     header_lines = []
     for line in lines:
         word = (line.get("words") or [None])[0]
@@ -757,7 +777,7 @@ def fortress_marches(image, lines, ocr, *, tab="集结", phase="行军中") -> t
             continue
         text = compact(line["text"])
         left = 30 <= word["x"] <= 166 and text in {"集结", "进攻", "攻击"}
-        right = 412 <= word["x"] <= 605 and text.startswith(("行军中", "集结中"))
+        right = 385 <= word["x"] <= 605 and text.startswith(("行军中", "集结中"))
         if left or right:
             header_lines.append(round(word["y"]))
     headers = []
@@ -780,7 +800,7 @@ def fortress_marches(image, lines, ocr, *, tab="集结", phase="行军中") -> t
         if len(labels) != 1:
             incomplete = True
             continue
-        timer_box = (415, max(162, y - 15), 646, y + 33)
+        timer_box = (385, max(162, y - 15), 646, y + 33)
         timer_texts = _text_in(lines, timer_box)
         other_phase = "行军中" if phase == "集结中" else "集结中"
         if any(text.startswith(other_phase) for text in timer_texts):
@@ -791,8 +811,8 @@ def fortress_marches(image, lines, ocr, *, tab="集结", phase="行军中") -> t
             incomplete = True
             continue
         if seconds:
-            marches.append((labels.pop(), seconds))
-    return tuple(sorted(marches)) if marches or not incomplete else None
+            marches.append((labels.pop(), seconds, y, bottom))
+    return tuple(marches) if marches or not incomplete else None
 
 
 def control_gift_visible(image: Image.Image, title_y: int) -> bool:
@@ -1429,7 +1449,11 @@ def precheck_alliance(target, ocr, stop_event, tag: str) -> AllianceListing:
     frame, second_image, second = _alliance_frame(target, ocr, stop_event)
     field = search_tag_in_frame(first_image, first, ocr)
     if field is None or search_tag_in_frame(second_image, second, ocr) != field:
-        raise ValueError("请打开联盟 → 设置 → 联盟列表")
+        frame, field = _wait_alliance_page(target, ocr, stop_event,
+                                           lambda image, lines: search_tag_in_frame(image, lines, ocr),
+                                           "请打开联盟 → 设置 → 联盟列表")
+        second_image = normalize_frame(frame)
+        second = ocr(second_image)
     field_y = 204 if is_unaffiliated_in_frame(second_image, second, ocr) else 133
     previous = _listing_in_frame(first_image, first, ocr, tag)
     observed = _listing_in_frame(second_image, second, ocr, tag)

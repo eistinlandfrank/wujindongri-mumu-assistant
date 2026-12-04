@@ -7,6 +7,7 @@ from datetime import datetime, timedelta
 from time import monotonic
 
 import wjdr_fortress as fortress
+from wjdr_fortress_boarding import FortressBoarding
 from wjdr_schedule import GRACE_SECONDS
 
 
@@ -430,7 +431,7 @@ def _scroll_war_list(target, stop_event, frame, *, up=True, wide=False):
     target.shell(["input", "swipe", *map(str, (*start, *end, duration_ms))], timeout=2)
 
 
-def read_march_arrivals(target, ocr, stop_event, station, until, *, decide=None, on_rally=None):
+def read_march_arrivals(target, ocr, stop_event, station, until, *, decide=None, on_rally=None, boarding=None):
     tag = station["alliance"]
     tabs = march_tabs(station)
     names_by_tab = {
@@ -451,6 +452,7 @@ def read_march_arrivals(target, ocr, stop_event, station, until, *, decide=None,
     completed = False
     badge_reader = ThreadPoolExecutor(max_workers=1, thread_name_prefix="fortress-solo-badge") if len(tabs) == 2 else None
     badge_handled = False
+    waiting_board_frame = False
     try:
         while not stop_event.is_set():
             deadline = until() if callable(until) else until
@@ -463,6 +465,8 @@ def read_march_arrivals(target, ocr, stop_event, station, until, *, decide=None,
                            if badge_reader is not None and selected == "集结" else None)
             lines = ocr(image)
             if _war_tab(image, lines) != selected:
+                if boarding is not None:
+                    boarding.reset()
                 if monotonic() - page_seen >= fortress.RECOVERY_SECONDS:
                     raise fortress.PageNotVerified("联盟战争行军页未能重新核对")
                 stop_event.wait(0.08)
@@ -471,6 +475,8 @@ def read_march_arrivals(target, ocr, stop_event, station, until, *, decide=None,
             if badge_check is not None:
                 badge = badge_check.result()
                 if badge and not badge_handled:
+                    if boarding is not None:
+                        boarding.reset()
                     badge_handled = True
                     _, selected = _switch_war_tab(target, ocr, stop_event, frame, "单人")
                     previous = ()
@@ -494,19 +500,16 @@ def read_march_arrivals(target, ocr, stop_event, station, until, *, decide=None,
                 previous = current
             else:
                 previous = ()
-            if decide is not None:
-                if (decision := decide(confirmed, selected)) is not None:
-                    completed = True
-                    return decision
-            elif confirmed:
+            decision = decide(confirmed, selected) if decide is not None else confirmed or None
+            if decision is not None and (boarding is None or not isinstance(decision, VictoryWatch)):
                 completed = True
-                return confirmed
+                return decision
             if selected == "集结" and selected in tabs:
                 visible = {name for name, _ in current}
                 gathering = ()
                 if any(fortress.compact(line["text"]).startswith("集结中") for line in lines):
-                    gathering = fortress.fortress_marches(image, lines, ocr, phase="集结中") or ()
-                active_rallies = {name: observed + timedelta(seconds=seconds) for name, seconds in gathering
+                    gathering = fortress._fortress_rally_readings(image, lines, ocr, "集结中") or ()
+                active_rallies = {name: observed + timedelta(seconds=seconds) for name, seconds, _, _ in gathering
                                   if name in names_by_tab[selected]}
                 if on_rally is not None:
                     for name, departure in active_rallies.items():
@@ -514,6 +517,19 @@ def read_march_arrivals(target, ocr, stop_event, station, until, *, decide=None,
                         if prior is not None and abs(departure - prior) <= fortress.MARCH_TIME_TOLERANCE:
                             on_rally(name, min(departure, prior))
                 previous_rallies = active_rallies
+                if boarding is not None and boarding.observe(frame, image, gathering, names_by_tab[selected], observed):
+                    previous = ()
+                    waiting_board_frame = False
+                    page_seen = monotonic()
+                    continue
+                if decision is not None:
+                    if boarding.has_candidate and not waiting_board_frame:
+                        waiting_board_frame = True
+                        stop_event.wait(0.08)
+                        continue
+                    completed = True
+                    return decision
+                waiting_board_frame = False
                 gathering_seen.update(active_rallies)
                 visible.update(active_rallies)
                 last_rallies.update(confirmed)
@@ -536,10 +552,17 @@ def read_march_arrivals(target, ocr, stop_event, station, until, *, decide=None,
                     next_sweep = monotonic() + WAR_SWEEP_SECONDS
                     previous = ()
                     previous_rallies = {}
+                    if boarding is not None:
+                        boarding.reset()
                     stop_event.wait(0.12)
                     continue
+            if decision is not None:
+                completed = True
+                return decision
             inspect_other = len(tabs) == 2 and selected == "单人"
             if (selected not in tabs or inspect_other) and monotonic() >= next_switch:
+                if boarding is not None:
+                    boarding.reset()
                 next_tab = "单人" if selected == "集结" else "集结"
                 started_switch = monotonic()
                 _, selected = _switch_war_tab(target, ocr, stop_event, frame, next_tab)
@@ -734,6 +757,8 @@ def _watch_station_marches(target, ocr, stop_event, run, station, occupied, chec
             notify(f"[{tag}] {name} · 集结预计 {departure:%H:%M:%S} 出发，等待行军计时")
 
     rally_options = {"on_rally": announce_rally} if "集结" in march_tabs(station) else {}
+    if tag in run.get("rally_joins", []) and rally_options:
+        rally_options["boarding"] = FortressBoarding(target, ocr, stop_event, run, tag, save, notify)
     return read_march_arrivals(target, ocr, stop_event, station, None, decide=decide, **rally_options)
 
 

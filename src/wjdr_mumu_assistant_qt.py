@@ -35,7 +35,7 @@ if __name__ == "__main__" and sys.argv[1:2] == ["--wjdr-ocr-check"]:
         json.dumps({"text": text, "confidence": confidence}, ensure_ascii=False), encoding="utf-8")
     raise SystemExit(0)
 
-from PIL import Image, ImageChops, ImageStat
+from PIL import Image, ImageChops
 from wjdr_daily_visuals import intel_coloured_candidates, intel_expert, intel_expert_maybe_visible, intel_station_expert, recommended_tech
 from wjdr_ui_components import runtime_log_matches
 from wjdr_daily_expedition import ExpeditionClaimLedger, run_expedition_claim
@@ -843,35 +843,7 @@ def beast_shield_plus_receipt(first: Image.Image, second: Image.Image, read_stat
     return bool(first_control and first_control == second_control)
 
 
-def beast_cleared_first_shield_plus(image: Image.Image, read_state: Callable) -> tuple[int, int] | None:
-    """Prove the cleared shield row and its visible blue plus before one tap."""
-    state = read_state(image)
-    if not state or state[:2] != (0, 0):
-        return None
-    from wjdr_beast_hunt import beast_first_visible_shield_row
-    row_index = beast_first_visible_shield_row(image)
-    if row_index is None:
-        return None
-    row_offset = row_index * 280
-    viewport = content_viewport(image)
-    frame = image.crop((viewport.left, viewport.top, viewport.right, viewport.bottom)).resize((1440, 2560)).convert("RGB")
-
-    def sample(x: int, y: int) -> tuple[float, ...]:
-        return tuple(ImageStat.Stat(frame.crop((x - 2, y - 2, x + 3, y + 3))).mean)
-
-    for x, y in ((1317, 1434), (1317, 1414), (1297, 1434), (1337, 1434), (1317, 1454)):
-        if min(sample(x, y + row_offset)) < 225:
-            return None
-    for x, y in ((1285, 1400), (1350, 1400), (1285, 1467), (1350, 1467)):
-        red, green, blue = sample(x, y + row_offset)
-        if not (red < 120 and green > 115 and blue > 200 and blue > green + 40 and green > red + 35):
-            return None
-    return map_content_point((1317, 1434 + row_offset), (1440, 2560), image)
-
-
-
-
-
+from wjdr_beast_hunt import beast_cleared_first_shield_plus
 
 from wjdr_scoreboard_ui import ScoreboardUI
 

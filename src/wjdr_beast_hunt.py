@@ -10,7 +10,7 @@ import time
 
 import cv2
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageStat
 
 from wjdr_backend import (
     BeastRallyMatch, BeastRallyState, BUILTIN_DAILY_TASK_REFERENCE_SIZE,
@@ -1028,7 +1028,7 @@ def beast_first_visible_shield_row(image: Image.Image):
     return None
 
 
-def beast_mixed_single_shield(image: Image.Image):
+def beast_mixed_single_shield(image: Image.Image, *, formation_enabled: bool | None = None):
     """Read the total and first shield row without assuming one row per type.
 
     Clear-all is required when enabled; a disabled dispatch and exact zeroes
@@ -1038,11 +1038,12 @@ def beast_mixed_single_shield(image: Image.Image):
     if viewport.width < 720 or abs(viewport.width / viewport.height - 9 / 16) > .008:
         return None
     frame = image.crop((viewport.left, viewport.top, viewport.right, viewport.bottom)).resize((1440, 2560)).convert('RGB')
-    normal = match_beast_rally_formation_controls(image).state is BeastRallyState.FORMATION
+    normal = (match_beast_rally_formation_controls(image).state is BeastRallyState.FORMATION
+              if formation_enabled is None else formation_enabled)
     # Clearing troops disables dispatch and replaces "withdraw all" with
     # "quick select".  Prove this distinct state with both the page anchor
     # and its disabled dispatch label, then require exact zero counts below.
-    if not normal:
+    if not normal and formation_enabled is None:
         with Image.open(resource_path('assets/beast_rally_formation_anchor.png')) as source:
             anchor = np.asarray(source.convert('RGB'))
         with Image.open(resource_path('assets/beast_rally_dispatch_disabled.png')) as source:
@@ -1088,6 +1089,31 @@ def beast_mixed_single_shield(image: Image.Image):
     if row > total or (not normal and (total, row) != (0, 0)):
         return None
     return total, row, map_content_point((135, 2365), (1440, 2560), image)
+
+
+def beast_cleared_first_shield_plus(image: Image.Image, read_state=beast_mixed_single_shield) -> tuple[int, int] | None:
+    """Prove the cleared shield row and its visible blue plus before one tap."""
+    state = read_state(image)
+    if not state or state[:2] != (0, 0):
+        return None
+    row_index = beast_first_visible_shield_row(image)
+    if row_index is None:
+        return None
+    row_offset = row_index * 280
+    viewport = content_viewport(image)
+    frame = image.crop((viewport.left, viewport.top, viewport.right, viewport.bottom)).resize((1440, 2560)).convert("RGB")
+
+    def sample(x: int, y: int) -> tuple[float, ...]:
+        return tuple(ImageStat.Stat(frame.crop((x - 2, y - 2, x + 3, y + 3))).mean)
+
+    for x, y in ((1317, 1434), (1317, 1414), (1297, 1434), (1337, 1434), (1317, 1454)):
+        if min(sample(x, y + row_offset)) < 225:
+            return None
+    for x, y in ((1285, 1400), (1350, 1400), (1285, 1467), (1350, 1467)):
+        red, green, blue = sample(x, y + row_offset)
+        if not (red < 120 and green > 115 and blue > 200 and blue > green + 40 and green > red + 35):
+            return None
+    return map_content_point((1317, 1434 + row_offset), (1440, 2560), image)
 
 
 @dataclass

@@ -40,12 +40,13 @@ class Plan:
     take_keys: bool
     stops: tuple[fortress.Stop, ...]
     start_at: datetime | None = None
+    rally_joins: tuple[str, ...] = ()
 
 
 def read_plan(path: Path) -> Plan:
     data = json.loads(path.read_text(encoding="utf-8-sig"))
     fields = {"device", "mumu_index", "round_start", "take_keys", "stops"}
-    if not isinstance(data, dict) or not fields <= data.keys() or data.keys() - fields - {"capture", "start_at"}:
+    if not isinstance(data, dict) or not fields <= data.keys() or data.keys() - fields - {"capture", "start_at", "rally_joins"}:
         raise ValueError("配置需包含 device、mumu_index、round_start、take_keys 和 stops")
     device = data["device"]
     index = data["mumu_index"]
@@ -93,7 +94,10 @@ def read_plan(path: Path) -> Plan:
                 raise ValueError(f"[{tag}] 堡垒选 1–12，要塞选 1–4，打法为单撞、集结或按安排")
             targets.append(fortress.target_text(kind, number, mode))
         rows.append((tag, "，".join(targets)))
-    return Plan(device, index, round_start, data["take_keys"], fortress.parse_route(rows), start_at)
+    stops = fortress.parse_route(rows)
+    route = fortress.new_run(stops, round_start)["route"]
+    joins = fortress.rally_join_tags(route, data.get("rally_joins", []))
+    return Plan(device, index, round_start, data["take_keys"], stops, start_at, tuple(joins))
 
 
 def print_plan(plan: Plan) -> None:
@@ -102,6 +106,8 @@ def print_plan(plan: Plan) -> None:
     if plan.start_at:
         print(f"首站预约 {fortress.format_stamp(plan.start_at)}（北京时间）")
     print("钥匙返回 " + ("开启" if plan.take_keys else "关闭"))
+    if plan.rally_joins:
+        print("单兵上车 " + "、".join(plan.rally_joins))
     print("截图 MuMu IPC")
     for index, stop in enumerate(plan.stops, 1):
         targets = "、".join(fortress.target_text(t.kind, t.number, t.mode) for t in stop.targets)
@@ -148,6 +154,10 @@ def route_state(plan: Plan, previous: dict | None) -> dict:
                 tag: record for tag, record in prior_actions.items() if record["state"] != "joined"
             })
     run["take_keys"] = plan.take_keys
+    if plan.rally_joins:
+        run["rally_joins"] = list(plan.rally_joins)
+    else:
+        run.pop("rally_joins", None)
     return run
 
 

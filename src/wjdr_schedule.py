@@ -45,6 +45,7 @@ def _write(path, jobs):
 def add_job(identity: str, device: str, label: str, run_at: float, *,
             task: str = "beast_rally", route: list[dict] | None = None,
             fortress_take_keys: bool | None = None,
+            fortress_rally_joins: list[str] | None = None,
             bear: dict | None = None,
             now: float | None = None, path: Path = SCHEDULE_FILE) -> dict:
     now = time.time() if now is None else now
@@ -56,6 +57,11 @@ def add_job(identity: str, device: str, label: str, run_at: float, *,
         raise ValueError("请确认预约任务及路线")
     if fortress_take_keys is not None and (task != "fortress_route" or type(fortress_take_keys) is not bool):
         raise ValueError("仅堡垒路线预约可保存拿钥匙选项")
+    if fortress_rally_joins is not None:
+        if task != "fortress_route":
+            raise ValueError("仅堡垒路线预约可保存单兵上车")
+        from wjdr_fortress import rally_join_tags
+        fortress_rally_joins = rally_join_tags(route, fortress_rally_joins)
     path = job_path(task, path)
     jobs = read_jobs(path)
     if task == "bear":
@@ -78,11 +84,31 @@ def add_job(identity: str, device: str, label: str, run_at: float, *,
         job["route"] = route
         if fortress_take_keys is not None:
             job["fortress_take_keys"] = fortress_take_keys
+        if fortress_rally_joins is not None:
+            job["fortress_rally_joins"] = fortress_rally_joins
     if task == "bear":
         job.update(bear=bear, series=job["id"], note="北京时间 20:30，隔两天启动；不会唤醒电脑")
     jobs.append(job)
     _write(path, jobs)
     return dict(job)
+
+
+@_serialized_account_write
+def configure_fortress_rally_joins(job_ids, tags, *, path: Path = SCHEDULE_FILE) -> None:
+    from wjdr_fortress import rally_join_tags
+
+    ids = set(job_ids)
+    jobs = read_jobs(path)
+    selected = [job for job in jobs if job["id"] in ids]
+    now = time.time()
+    if not selected or len(selected) != len(ids) or any(
+        job["state"] != "pending" or job["task"] != "fortress_route" or job["run_at"] <= now
+        for job in selected
+    ):
+        raise ValueError("只能修改仍在等待开始的堡垒路线预约")
+    for job in selected:
+        job["fortress_rally_joins"] = rally_join_tags(job["route"], tags)
+    _write(path, jobs)
 
 
 @_serialized_account_write

@@ -40,7 +40,9 @@ def appointment_summary(jobs):
     rows = "\n".join(
         f"{fortress.format_stamp(datetime.fromtimestamp(job['run_at'], fortress.SHANGHAI))}"
         f" · {' → '.join(stop['alliance'] for stop in job['route'])}"
-        f" · {schedules.STATES[job['state']]}" for job in jobs)
+        f" · {schedules.STATES[job['state']]}"
+        + (f" · 单兵上车 {'、'.join(tags)}" if (tags := job.get("fortress_rally_joins")) else "")
+        for job in jobs)
     return f"堡垒预约（北京时间）\n{rows}"
 
 
@@ -126,13 +128,14 @@ class FortressUI:
         self.fortress_appointments = self._fortress_appointment_list()
         layout.addWidget(self.fortress_appointments)
 
-        self.fortress_table = QTableWidget(0, 3)
+        self.fortress_table = QTableWidget(0, 4)
         self.fortress_table.setMinimumHeight(190)
-        self.fortress_table.setHorizontalHeaderLabels(["联盟短标签", "目标和打法", "钥匙返回状态"])
+        self.fortress_table.setHorizontalHeaderLabels(["联盟短标签", "目标和打法", "钥匙返回状态", "单兵上车"])
         header = self.fortress_table.horizontalHeader()
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
         self.fortress_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.fortress_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.fortress_table.cellDoubleClicked.connect(
@@ -218,7 +221,8 @@ class FortressUI:
         self._fortress_refresh()
         return scroll
 
-    def _fortress_add_row(self, alliance: str = "", targets: str = fortress.ALL_REGISTERED) -> None:
+    def _fortress_add_row(self, alliance: str = "", targets: str = fortress.ALL_REGISTERED,
+                          *, join_rallies: bool = False) -> None:
         index = self.fortress_table.rowCount()
         self.fortress_table.insertRow(index)
         self.fortress_table.setItem(index, 0, QTableWidgetItem(alliance))
@@ -229,6 +233,11 @@ class FortressUI:
         status = QTableWidgetItem("待登记邮件")
         status.setFlags(status.flags() & ~Qt.ItemFlag.ItemIsEditable)
         self.fortress_table.setItem(index, 2, status)
+        boarding = QTableWidgetItem()
+        boarding.setFlags((boarding.flags() | Qt.ItemFlag.ItemIsUserCheckable) & ~Qt.ItemFlag.ItemIsEditable)
+        boarding.setCheckState(Qt.CheckState.Checked if join_rallies else Qt.CheckState.Unchecked)
+        boarding.setToolTip("此站在联盟战争中用 1 个盾兵加入对应堡垒或要塞的集结")
+        self.fortress_table.setItem(index, 3, boarding)
         self.fortress_table.selectRow(index)
 
     def _fortress_edit_targets(self, row: int) -> None:
@@ -468,7 +477,7 @@ class FortressUI:
         dest = row + offset
         if row < 0 or not 0 <= dest < self.fortress_table.rowCount():
             return
-        for column in range(3):
+        for column in range(self.fortress_table.columnCount()):
             previous = self.fortress_table.takeItem(dest, column)
             self.fortress_table.setItem(dest, column, self.fortress_table.takeItem(row, column))
             self.fortress_table.setItem(row, column, previous)
@@ -517,7 +526,8 @@ class FortressUI:
         self.fortress_take_keys.setChecked(run.get("take_keys", True))
         for stop in run["route"]:
             targets = "，".join(fortress.target_text(**target) for target in stop["targets"])
-            self._fortress_add_row(stop["alliance"], targets)
+            self._fortress_add_row(stop["alliance"], targets,
+                                   join_rallies=stop["alliance"] in run.get("rally_joins", []))
         self._fortress_set_round_time(fortress.parse_stamp(run["round_start"]))
 
     def _fortress_set_round_time(self, stamp: datetime) -> None:
@@ -542,12 +552,19 @@ class FortressUI:
                 for row in range(self.fortress_table.rowCount())]
         return fortress.parse_route(rows)
 
+    def _fortress_edited_rally_joins(self, route: list[dict]) -> list[str]:
+        return fortress.rally_join_tags(route, [
+            station["alliance"] for index, station in enumerate(route)
+            if self.fortress_table.item(index, 3).checkState() == Qt.CheckState.Checked
+        ])
+
     def _fortress_save(self) -> None:
         try:
             route = self._fortress_edited_route()
             since = self._fortress_round_stamp()
             run = fortress.new_run(route, since)
             run["take_keys"] = self.fortress_take_keys.isChecked()
+            run["rally_joins"] = self._fortress_edited_rally_joins(run["route"])
             previous = self.fortress_run
             if previous:
                 run["applications"] = {
@@ -566,6 +583,7 @@ class FortressUI:
                     existing = deepcopy(previous)
                     existing["route"] = run["route"]
                     existing["take_keys"] = run["take_keys"]
+                    existing["rally_joins"] = run["rally_joins"]
                     self._fortress_store(existing)
                     self.fortress_notice.setText("路线已保存，本轮进度和截止时间已保留。")
                     return
@@ -979,7 +997,9 @@ class FortressUI:
             if scheduled:
                 if fortress.load_run(identity) != run:
                     raise ValueError("预约后路线或时间已改动，请重新预约")
-                if "fortress_take_keys" in scheduled:
+                if "fortress_take_keys" in scheduled or "fortress_rally_joins" in scheduled:
+                    scheduled = dict(scheduled, fortress_take_keys=scheduled.get(
+                        "fortress_take_keys", run.get("take_keys", True)))
                     stamp = datetime.fromtimestamp(scheduled["run_at"], fortress.SHANGHAI)
                     fortress.run_from_schedule(run, scheduled)
                 elif stamp.timestamp() != scheduled["run_at"] or run["route"] != scheduled["route"]:
@@ -987,12 +1007,15 @@ class FortressUI:
             else:
                 edited = fortress.new_run(self._fortress_edited_route(), self._fortress_round_stamp())
                 if (edited["round_start"] != run["round_start"] or edited["route"] != run["route"]
-                        or self.fortress_take_keys.isChecked() != run.get("take_keys", True)):
-                    raise ValueError("路线、开始时间或拿钥匙设置有改动，请先保存路线")
+                        or self.fortress_take_keys.isChecked() != run.get("take_keys", True)
+                        or self._fortress_edited_rally_joins(edited["route"]) != run.get("rally_joins", [])):
+                    raise ValueError("路线、开始时间、拿钥匙或单兵上车设置有改动，请先保存路线")
                 if stamp > datetime.now(fortress.SHANGHAI):
                     label = f"#{identity.split(':')[1]} · {self._masked_account_label(identity)}"
                     schedules.add_job(identity, self.adb.device, label, stamp.timestamp(),
-                                      task="fortress_route", route=run["route"], path=self.schedule_path)
+                                      task="fortress_route", route=run["route"], path=self.schedule_path,
+                                      fortress_take_keys=run.get("take_keys", True),
+                                      fortress_rally_joins=run.get("rally_joins", []))
                     self._refresh_schedule_table()
                     self.fortress_notice.setText(
                         f"已预约 {fortress.format_stamp(stamp)}（北京时间），请保持此账号窗口打开。")
