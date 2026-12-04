@@ -248,6 +248,24 @@ def split_march_count(image, items, read):
     return header[1:] if header else None
 
 
+def special_rally_seconds(image, items, read):
+    headers = [row for row in items if 9 <= row.x <= 97 and 315 <= row.y <= 981
+               and row.text.endswith("特殊")]
+    if len(headers) != 1:
+        return None
+    (header,) = headers
+    if not any(row.text.strip(".,、·《》") == "集结中"
+               and 42 <= row.x <= 151 and 34 <= row.y - header.y <= 66 for row in items):
+        return None
+    clocks = [value for row in items
+              if 20 <= row.x <= 174 and 57 <= row.y - header.y <= 92
+              and (value := hms(row.text)) is not None]
+    if len(clocks) == 1:
+        return clocks[0]
+    timer = image.crop((91, header.y + 59, 194, header.y + 88)).resize((412, 116))
+    return hms(compact(read(timer) or ""))
+
+
 def split_march_rows(image, items, read, width_scale):
     header = _split_march_header(image, items, read)
     if not header:
@@ -474,10 +492,20 @@ class OwnBearRally:
             tuple(row for row in first if row.phase == "rallying"),
             tuple(row for row in second if row.phase == "rallying"),
         )
-        if running and running.seconds:
+        seconds = running.seconds if running else None
+        if seconds is None and self._known_world(first_raw) and self._known_world(second_raw):
+            def visible_special(image):
+                return flow.read(image, lambda frame, items: special_rally_seconds(
+                    frame, items, lambda crop: embedded_text(flow.ocr, crop)))
+
+            earlier = visible_special(first_image)
+            later = visible_special(second_image)
+            if earlier is not None and later is not None and 0 <= earlier - later <= 3:
+                seconds = later
+        if seconds:
             self.priority_wait = False
-            self.next_check = time.time() + running.seconds
-            flow.report(f"特殊集结剩余 {running.seconds // 60:02}:{running.seconds % 60:02}")
+            self.next_check = time.time() + seconds
+            flow.report(f"特殊集结剩余 {seconds // 60:02}:{seconds % 60:02}")
             return
         self.priority_wait = True
         if self.split_queue(first_image) or self.split_queue(second_image):
@@ -571,7 +599,8 @@ class OwnBearRally:
         if arrival:
             phase, due = arrival
             if self._last_opened_due is None or abs(self._last_opened_due - due) > 3:
-                self._next_arrival = due
+                if self._next_arrival is None or due < self._next_arrival:
+                    self._next_arrival = due
             # Use the short world recheck interval for an early return and
             # cap the last sleep so the red rally list can open near arrival.
             if self._reported_due is None or abs(self._reported_due - due) > 3:
@@ -582,6 +611,8 @@ class OwnBearRally:
         else:
             due = now + 2
         until = min(due - 1, self.flow.stop_at)
+        if self._next_arrival is not None:
+            until = min(until, self._next_arrival - 1)
         if self.next_check > now:
             until = min(until, self.next_check)
         self.flow.stop.wait(max(0.08, min(8, until - now)))

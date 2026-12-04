@@ -420,15 +420,15 @@ class RatioBearFlow(WarBearFlow):
         scan_descent = self.own is not None and self.own.settings.captains is None
         bottom_held = False
         edge_seen_at = None
-        board_after = 0.0
+        return_watch_until = 0.0
         retry_full_check_at = 0.0
 
         def check_world():
-            nonlocal board_after
+            nonlocal return_watch_until
             amount, limit = self.queue()
             if self.own is not None and (not limit or amount < limit):
                 self.own.clear_arrival()
-                board_after = 0.0
+                return_watch_until = 0.0
             return amount, limit
 
         while not self.input_stopped():
@@ -467,17 +467,15 @@ class RatioBearFlow(WarBearFlow):
                 if not total or used < total:
                     continue
                 if self.own is not None and (due := self.own.expired_arrival()) is not None:
-                    used = total - 1
-                    board_after = due + 20
-                    self.report("最早倒计时已归零，先看集结，留出至多 20 秒行军时间")
-                else:
-                    used, total = check_world()
-                    if total and used >= total and self.own is not None:
+                    return_watch_until = max(return_watch_until, due + 20)
+                    self.report("最早倒计时已归零，正在核对实际回兵")
+                used, total = check_world()
+                if total and used >= total:
+                    if self.own is not None and time.time() >= return_watch_until:
                         self.own.wait_for_arrival()
-                        continue
-                    if total and used >= total:
+                    else:
                         self.stop.wait(POLL_SECONDS)
-                        continue
+                    continue
             if not at_war:
                 self.open_war()
                 at_war = True
@@ -493,7 +491,7 @@ class RatioBearFlow(WarBearFlow):
                 self.await_page(lambda raw, image: self.read(image, war_page), "联盟战争列表", seconds=4)
                 continue
             if eligible:
-                if time.time() < max(board_after, self.next_join_check):
+                if time.time() < self.next_join_check:
                     self.stop.wait(POLL_SECONDS)
                     continue
                 pick = random.choice(eligible)
@@ -586,9 +584,19 @@ class RatioBearFlow(WarBearFlow):
         self.report("这一轮向下滚动已停止，留在当前最后一屏")
 
     def return_to_world(self):
-        self.await_page(lambda raw, image: self.read(image, war_page), "核对联盟战争集结列表", seconds=3)
-        self.require_active()
-        self.target.back()
+        def page(raw, image):
+            if match_beast_rally_world_search(raw, .90)[0]:
+                return "world"
+            if self.read(image, war_page):
+                return "war"
+            return None
+
+        self.await_page(page, "核对联盟战争或野外", seconds=3)
+        state, _ = self.await_page(page, "退出前复核", seconds=3)
+        if state == "war":
+            self.require_active()
+            self.target.back()
+            self.await_page(lambda raw, image: page(raw, image) == "world", "退出集结后的野外", seconds=4)
 
 
 def report_status(flow):
