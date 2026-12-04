@@ -663,15 +663,22 @@ def _archive_march_forecasts(run, tag, forecasts):
         archive.extend(row for row in forecasts if row not in archive)
 
 
+def _missed_victory_targets(run, station):
+    recorded = run.get("missed_victories", {}).get(station["alliance"], {})
+    return {f"{target['kind']}{target['number']}" for target in station["targets"]} & recorded.keys()
+
+
 def _watch_station_marches(target, ocr, stop_event, run, station, occupied, checked_keys, save, notify):
     tag = station["alliance"]
     now = datetime.now(fortress.SHANGHAI)
     claimed = sum(state == "claimed" for state in run["mail"].get(tag, {}).values())
     grace = timedelta(seconds=fortress.RECOVERY_SECONDS) + fortress.MARCH_TIME_TOLERANCE
-    blue = {f"{kind}{number}" for kind, number in occupied}
+    missed = _missed_victory_targets(run, station)
+    blue = {f"{kind}{number}" for kind, number in occupied} - missed
+    settled = blue | missed
     saved = run.setdefault("march_forecast", {}).setdefault(tag, [])
     plans = [row for row in saved
-             if row["target"] not in blue and fortress.parse_stamp(row["arrival"]) + grace > now]
+             if row["target"] not in settled and fortress.parse_stamp(row["arrival"]) + grace > now]
     if plans != saved:
         _archive_march_forecasts(run, tag, [row for row in saved if row not in plans])
         saved[:] = plans
@@ -679,7 +686,7 @@ def _watch_station_marches(target, ocr, stop_event, run, station, occupied, chec
     if len(blue) > claimed:
         return VictoryWatch(now + grace)
 
-    applicable = [row for row in station["targets"] if f"{row['kind']}{row['number']}" not in blue]
+    applicable = [row for row in station["targets"] if f"{row['kind']}{row['number']}" not in settled]
     if not applicable:
         return VictoryWatch(now + grace)
     station = dict(station, targets=applicable)
@@ -740,6 +747,8 @@ def claim_victory(target, ocr, stop_event, run, tag, save, *, opened=None, expec
     since = max(fortress.parse_stamp(run["round_start"]),
                 datetime.fromtimestamp(original_entry, fortress.SHANGHAI).replace(microsecond=0))
     known = {fortress.victory_stamp(stamp) for records in run["mail"].values() for stamp in records}
+    known.update(fortress.parse_stamp(entry["stamp"])
+                 for entry in run.get("missed_victories", {}).get(tag, {}).values())
     pending_id = next((stamp for stamp, state in mails.items() if state == "pending"), None)
     pending = fortress.victory_stamp(pending_id) if pending_id else None
     if pending is not None and expected_stamp is not None and pending != expected_stamp:
@@ -1198,7 +1207,7 @@ def run_route(target, ocr, stop_event, run, save, *, notify, on_timeout, rate=10
                      else next(stop for stop in run["route"] if stop["alliance"] in deferred))
         station = fortress.resolved_station(run, requested)
         tag = station["alliance"]
-        wanted = len(station["targets"])
+        wanted = len(station["targets"]) - len(_missed_victory_targets(run, station))
         mails = run["mail"].get(tag, {})
         pending_victory = "pending" in mails.values()
         if (all(entry["number"] is not None for entry in station["targets"])
@@ -1254,7 +1263,7 @@ def run_route(target, ocr, stop_event, run, save, *, notify, on_timeout, rate=10
         if tag not in run["occupied"] and watch is None and not pending_victory:
             if any(entry["number"] is None for entry in station["targets"]):
                 station = resolve_targets(target, ocr, stop_event, run, station, save)
-                wanted = len(station["targets"])
+                wanted = len(station["targets"]) - len(_missed_victory_targets(run, station))
                 names = "、".join(f"{entry['kind']}{entry['number']}" for entry in station["targets"])
                 notify(f"[{tag}] 已识别目标 {names}")
             notify(f"[{tag}] 核对堡垒报名，跟踪对应行军和胜利邮件")
