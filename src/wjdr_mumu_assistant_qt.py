@@ -4669,6 +4669,23 @@ class MainWindow(FrontendLayout, ScoreboardUI, ScheduleUI, FortressUI, BearUI, Q
         event.accept()
 
 
+def _center_startup_window(window: QMainWindow) -> None:
+    screen = QApplication.primaryScreen()
+    if screen is None:
+        return
+    window.winId()
+    handle = window.windowHandle()
+    if handle.screen() != screen:
+        handle.setScreen(screen)
+    work_area = screen.availableGeometry()
+    margins = handle.frameMargins()
+    window.resize(min(window.width(), work_area.width() - margins.left() - margins.right()),
+                  min(window.height(), work_area.height() - margins.top() - margins.bottom()))
+    frame = window.frameGeometry()
+    frame.moveCenter(work_area.center())
+    window.move(frame.topLeft())
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=APP_NAME)
     parser.add_argument("--device")
@@ -4709,6 +4726,7 @@ def main() -> None:
         resume_fortress=args.resume_fortress,
     )
     window.daily_alliance_chests_check.setChecked(args.daily_alliance_chests)
+    _center_startup_window(window)
     window.show()
     if args.resume_fortress:
         window._show_page(10)
