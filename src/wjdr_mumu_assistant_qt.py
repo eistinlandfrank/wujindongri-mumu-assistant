@@ -4298,7 +4298,8 @@ class MainWindow(FrontendLayout, ScoreboardUI, ScheduleUI, FortressUI, BearUI, Q
         def schedule_state(state: str, note: str) -> bool:
             if not scheduled:
                 return True
-            return schedules.transition(scheduled["id"], scheduled["token"], state, note, path=self.schedule_path)
+            path = schedules.job_path(scheduled.get("task", "beast_rally"), self.schedule_path)
+            return schedules.transition(scheduled["id"], scheduled["token"], state, note, path=path)
         if self.worker and self.worker.is_alive():
             QMessageBox.information(self, APP_NAME, "当前窗口已有任务正在运行。")
             return
@@ -4366,7 +4367,9 @@ class MainWindow(FrontendLayout, ScoreboardUI, ScheduleUI, FortressUI, BearUI, Q
         self._cancel_managed_beast()
         try:
             if self.adb and hasattr(self, "schedule_path"):
-                schedules.cancel_waiting(self.adb.device_identity(), claimed_only=True, path=self.schedule_path)
+                identity = self.adb.device_identity()
+                for path in (self.schedule_path, schedules.job_path(schedules.STAMINA_FEAST, self.schedule_path)):
+                    schedules.cancel_waiting(identity, claimed_only=True, path=path)
         except Exception as exc:
             self.log(f"取消正在核验的预约失败：{exc}")
         self.log("已发出停止指令。")
@@ -4678,7 +4681,8 @@ class MainWindow(FrontendLayout, ScoreboardUI, ScheduleUI, FortressUI, BearUI, Q
                 self.stop_event.set()
                 self._cancel_managed_beast()
                 try:
-                    schedules.cancel_waiting(path=self.schedule_path)
+                    for path in (self.schedule_path, schedules.job_path(schedules.STAMINA_FEAST, self.schedule_path)):
+                        schedules.cancel_waiting(path=path)
                 except Exception as exc:
                     self.log(f"F8取消预约记录失败：{exc}")
                 self.log("检测到全局 F8，正在停止。")

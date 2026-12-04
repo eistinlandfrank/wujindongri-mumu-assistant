@@ -3,7 +3,7 @@ import json
 import time
 from PySide6.QtCore import QDateTime, QTime, Qt
 from PySide6.QtWidgets import (QWidget, QFrame, QScrollArea, QVBoxLayout, QHBoxLayout,
-    QLabel, QDateTimeEdit, QPushButton, QTableWidget, QTableWidgetItem, QHeaderView,
+    QLabel, QComboBox, QDateTimeEdit, QPushButton, QTableWidget, QTableWidgetItem, QHeaderView,
     QAbstractItemView, QMessageBox)
 import wjdr_schedule as schedules
 
@@ -23,13 +23,19 @@ class ScheduleUI:
         card.setObjectName("card")
         form = QVBoxLayout(card)
         form.setContentsMargins(24, 22, 24, 22)
-        title = QLabel("预约巨兽集结 · 仅启动一次")
+        title = QLabel("预约任务 · 仅执行一次")
         title.setObjectName("sectionTitle")
         form.addWidget(title)
         self.schedule_account_label = QLabel("先在顶部选择目标手机，再保存预约")
         self.schedule_account_label.setObjectName("muted")
         form.addWidget(self.schedule_account_label)
         row = QHBoxLayout()
+        row.addWidget(QLabel("任务"))
+        self.schedule_task = QComboBox()
+        self.schedule_task.setAccessibleName("预约任务类型")
+        for task in ("beast_rally", schedules.STAMINA_FEAST):
+            self.schedule_task.addItem(schedules.TASK_NAMES[task], task)
+        row.addWidget(self.schedule_task)
         row.addWidget(QLabel("开始时间"))
         tomorrow = QDateTime(QDateTime.currentDateTime().date().addDays(1), QTime(0, 0))
         self.schedule_time = QDateTimeEdit(tomorrow)
@@ -45,9 +51,9 @@ class ScheduleUI:
         self.schedule_clock = QLabel("按本机时间触发")
         self.schedule_clock.setObjectName("muted")
         form.addWidget(self.schedule_clock)
-        rules = QLabel("本页可预约一次巨兽集结。打熊的每两天预约在「打熊」页添加，也可在下方取消。\n"
-            "请保持电脑不休眠、MuMu在线，并保持绑定该账号的助手窗口打开。关闭窗口或切到其他账号，不会由后台代为启动。\n"
-            "到点已有任务运行则跳过；超过30秒未能触发则标记错过，不延迟补跑。保存预约不会立即出征。F8会取消所有尚未启动的预约。")
+        rules = QLabel("绑定账号的助手窗口保持打开、电脑不休眠且 MuMu 在线时，预约会到点执行。\n"
+            "体力补给可等正在运行的任务让出账号，最长等 5 分钟。巨兽集结已有任务时跳过，预约有效期 30 秒。\n"
+            "打熊预约在「打熊」页添加。F8 取消尚未启动的预约。")
         rules.setObjectName("noticeText")
         rules.setWordWrap(True)
         form.addWidget(rules)
@@ -80,7 +86,8 @@ class ScheduleUI:
         return page
 
     def _refresh_schedule_table(self):
-        jobs = schedules.read_jobs(self.schedule_path)
+        stamina_path = schedules.job_path(schedules.STAMINA_FEAST, self.schedule_path)
+        jobs = schedules.read_jobs(self.schedule_path) + schedules.read_jobs(stamina_path)
         signature = json.dumps(jobs, sort_keys=True)
         if signature == getattr(self, "_schedule_table_signature", None):
             return jobs
@@ -95,6 +102,7 @@ class ScheduleUI:
             for col, value in enumerate(values):
                 cell = QTableWidgetItem(value)
                 cell.setData(Qt.ItemDataRole.UserRole, job["id"])
+                cell.setData(Qt.ItemDataRole.UserRole + 1, job.get("task", "beast_rally"))
                 cell.setToolTip(value)
                 self.schedule_table.setItem(row, col, cell)
             if job["id"] == selected_id:
@@ -110,10 +118,12 @@ class ScheduleUI:
         try:
             identity = self._mining_identity_for_item(item) or ""
             label = f"#{item['index']} · {self._masked_account_label(identity)}"
+            task = self.schedule_task.currentData()
             schedules.add_job(identity, item["device"], label,
-                              self.schedule_time.dateTime().toSecsSinceEpoch(), path=self.schedule_path)
+                              self.schedule_time.dateTime().toSecsSinceEpoch(),
+                              task=task, path=self.schedule_path)
             self._refresh_schedule_table()
-            self.log(f"已保存巨兽定时启动：{self.schedule_time.dateTime().toString('yyyy/MM/dd HH:mm:ss')}（本机时间）。")
+            self.log(f"已预约{schedules.TASK_NAMES[task]}：{self.schedule_time.dateTime().toString('yyyy/MM/dd HH:mm:ss')}（本机时间）。")
         except Exception as exc:
             QMessageBox.warning(self, "预约未保存", str(exc))
 
@@ -121,7 +131,8 @@ class ScheduleUI:
         cell = self.schedule_table.currentItem()
         if cell:
             try:
-                if not schedules.cancel_job(cell.data(Qt.ItemDataRole.UserRole), path=self.schedule_path):
+                path = schedules.job_path(cell.data(Qt.ItemDataRole.UserRole + 1), self.schedule_path)
+                if not schedules.cancel_job(cell.data(Qt.ItemDataRole.UserRole), path=path):
                     QMessageBox.information(self, "定时启动", "只能取消尚未启动的预约。已运行的任务请在对应手机窗口点击停止。")
                 self._refresh_schedule_table()
             except Exception as exc:
@@ -130,6 +141,7 @@ class ScheduleUI:
     def _clear_schedule_history(self):
         try:
             schedules.clear_history(path=self.schedule_path)
+            schedules.clear_history(path=schedules.job_path(schedules.STAMINA_FEAST, self.schedule_path))
             self._refresh_schedule_table()
         except Exception as exc:
             QMessageBox.warning(self, "定时启动", str(exc))
@@ -148,7 +160,11 @@ class ScheduleUI:
                     or not any(j["state"] in {"pending", "claimed"} for j in jobs)):
                 return
             identity = str(item.get("identity", "")) if item else ""
-            job = schedules.claim_due(identity, busy=bool(self.worker and self.worker.is_alive()), path=self.schedule_path)
+            busy = bool(self.worker and self.worker.is_alive())
+            job = schedules.claim_due(identity, busy=busy, path=self.schedule_path)
+            if not job:
+                job = schedules.claim_due(identity, busy=busy,
+                                          path=schedules.job_path(schedules.STAMINA_FEAST, self.schedule_path))
             if not job:
                 return
             self._schedule_checking = True
@@ -182,23 +198,24 @@ class ScheduleUI:
     def _schedule_verified(self, job, error):
         self._schedule_checking = False
         item = self.device_combo.currentData()
+        task = job.get("task", "beast_rally")
+        path = schedules.job_path(task, self.schedule_path)
         if not error and (self.closing.is_set() or not item or item.get("identity") != job["identity"]):
             error = "核验期间切换或关闭了账号窗口，未启动"
-        if not error and time.time() > job["run_at"] + schedules.GRACE_SECONDS:
-            error = "超过预约时间30秒，未启动；请重新预约"
+        if not error and time.time() > job["run_at"] + schedules.grace_seconds(job):
+            error = "超过预约有效期，未启动"
         if not error and self.worker and self.worker.is_alive():
             error = "本窗口已有任务运行，未打断当前任务"
         try:
             if error:
-                schedules.transition(job["id"], job["token"], "failed", error, path=self.schedule_path)
+                schedules.transition(job["id"], job["token"], "failed", error, path=path)
                 self.log("定时启动未执行：" + error)
                 return
-            current = next((j for j in schedules.read_jobs(self.schedule_path) if j["id"] == job["id"]), {})
+            current = next((j for j in schedules.read_jobs(path) if j["id"] == job["id"]), {})
             if current.get("state") != "claimed" or current.get("token") != job["token"]:
                 return
-            task = job.get("task", "beast_rally")
             if task not in schedules.TASK_NAMES:
-                schedules.transition(job["id"], job["token"], "failed", "预约任务类型无法识别", path=self.schedule_path)
+                schedules.transition(job["id"], job["token"], "failed", "预约任务类型无法识别", path=path)
                 return
             self._launching_schedule = job
             self.log(f"定时已到，账号核验通过，启动{schedules.TASK_NAMES[task]}。")
@@ -206,11 +223,37 @@ class ScheduleUI:
                 self._fortress_start_flow(scheduled=job)
             elif task == "bear":
                 self._start_bear_flow(scheduled=job)
+            elif task == schedules.STAMINA_FEAST:
+                self._start_scheduled_stamina(job, path)
             else:
                 self._start_beast_rally_flow()
             if not self.worker or not self.worker.is_alive():
-                schedules.transition(job["id"], job["token"], "failed", "启动检查未通过，请查看运行日志", path=self.schedule_path)
+                schedules.transition(job["id"], job["token"], "failed", "启动检查未通过，请查看运行日志", path=path)
         except Exception as exc:
             self.log(f"定时启动失败：{exc}；未重试启动")
         finally:
             self._launching_schedule = None
+
+    def _start_scheduled_stamina(self, job, path):
+        from wjdr_stamina_feast import run_stamina_feast
+
+        target = self.adb.clone_for_device()
+
+        def collect():
+            def tap(x, y):
+                if self.stop_event.is_set() or not target.foreground_is_game():
+                    raise InterruptedError("游戏已退出前台或任务已停止")
+                target.tap(x, y)
+
+            # The worker holds the account lease and has revalidated its identity.
+            result = run_stamina_feast(lambda: target.screenshot(timeout=3), tap, self.stop_event.wait)
+            outcome = result.note
+            if result.due_at is not None:
+                due = QDateTime.fromSecsSinceEpoch(round(result.due_at)).toString("MM/dd HH:mm:ss")
+                outcome += f"。下次补给 {due}"
+            self._log_for_device(target.device, outcome)
+            schedules.transition(job["id"], job["token"], "finished" if result.claimed else "failed",
+                                 outcome, path=path)
+
+        self._start_worker(target.device, collect, expected_identity=job["identity"],
+                           running_text="领取体力补给中")

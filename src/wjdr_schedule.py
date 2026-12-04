@@ -9,11 +9,23 @@ from wjdr_backend import CONFIG_DIR, _atomic_json_write, _serialized_account_wri
 
 SCHEDULE_FILE = CONFIG_DIR / "scheduled_starts.json"
 GRACE_SECONDS = 30
+STAMINA_GRACE_SECONDS = 5 * 60
 STATES = {"pending": "等待时间", "claimed": "正在核验手机", "running": "已启动",
           "finished": "流程已结束", "cancelled": "已取消", "missed": "已错过",
           "skipped": "未执行", "failed": "启动失败"}
-TASK_NAMES = {"beast_rally": "巨兽集结", "fortress_route": "堡垒跑联盟", "bear": "打熊 · 每两天"}
+STAMINA_FEAST = "stamina_feast"
+TASK_NAMES = {"beast_rally": "巨兽集结", "fortress_route": "堡垒跑联盟", "bear": "打熊 · 每两天",
+              STAMINA_FEAST: "领取体力补给"}
 BEAR_REPEAT_SECONDS = 2 * 24 * 60 * 60
+
+
+def job_path(task: str, primary: Path = SCHEDULE_FILE) -> Path:
+    # Keep actions that older running builds cannot dispatch out of their queue.
+    return primary.with_name("scheduled_stamina.json") if task == STAMINA_FEAST else primary
+
+
+def grace_seconds(job: dict) -> int:
+    return STAMINA_GRACE_SECONDS if job.get("task") == STAMINA_FEAST else GRACE_SECONDS
 
 
 def read_jobs(path: Path = SCHEDULE_FILE) -> list[dict]:
@@ -44,6 +56,7 @@ def add_job(identity: str, device: str, label: str, run_at: float, *,
         raise ValueError("请确认预约任务及路线")
     if fortress_take_keys is not None and (task != "fortress_route" or type(fortress_take_keys) is not bool):
         raise ValueError("仅堡垒路线预约可保存拿钥匙选项")
+    path = job_path(task, path)
     jobs = read_jobs(path)
     if task == "bear":
         from datetime import datetime, time as clock_time
@@ -98,8 +111,9 @@ def claim_due(identity: str, *, busy: bool = False, now: float | None = None,
                           note="北京时间 20:30，隔两天启动；不会唤醒电脑")
             jobs.append(future)
             changed = True
-        if job["state"] == "pending" and now > job["run_at"] + GRACE_SECONDS:
-            job.update(state="missed", note="超过预约时间30秒；不补跑，请重新预约")
+        grace = grace_seconds(job)
+        if job["state"] == "pending" and now > job["run_at"] + grace:
+            job.update(state="missed", note=f"超过预约时间{grace}秒；不补跑，请重新预约")
             changed = True
         elif job["state"] == "claimed" and now > job["claimed_at"] + GRACE_SECONDS:
             job.update(state="failed", note="启动核验超时或助手退出；未自动重试，请检查运行日志")
@@ -107,6 +121,8 @@ def claim_due(identity: str, *, busy: bool = False, now: float | None = None,
         if (chosen is None and job["identity"] == identity and
                 job["state"] == "pending" and job["run_at"] <= now):
             if busy:
+                if job.get("task") == STAMINA_FEAST:
+                    continue
                 job.update(state="skipped", note="本窗口已有任务运行；未打断当前任务")
             else:
                 job.update(state="claimed", token=os.urandom(16).hex(), claimed_at=now,
