@@ -28,17 +28,23 @@ from wjdr_fortress_ocr import embedded_text
 @dataclass(frozen=True)
 class CombinedBearSettings:
     formation: str
-    captains: tuple[str, ...]
+    captains: tuple[str, ...] | None
+    join_formation: str | None = None
 
     @classmethod
-    def make(cls, formation, captains):
+    def make(cls, formation, captains, join_formation=None):
         name = compact(formation)
-        allowed = tuple(dict.fromkeys(nickname(captain) for captain in captains if captain.strip()))
+        allowed = None if captains is None else tuple(
+            dict.fromkeys(nickname(captain) for captain in captains if captain.strip()))
         if not name or len(name) > 32:
             raise ValueError("请填写熊坑自开集结的准确编组名")
-        if not 7 <= len(allowed) <= 40 or any(len(captain) > 32 for captain in allowed):
+        if allowed is not None and (
+                not 7 <= len(allowed) <= 40 or any(len(captain) > 32 for captain in allowed)):
             raise ValueError("请提供 7 到 40 个不同的车头昵称")
-        return cls(name, allowed)
+        boarding = compact(join_formation) if join_formation is not None else None
+        if boarding is not None and (not boarding or len(boarding) > 32):
+            raise ValueError("请填写加入集结的准确编组名")
+        return cls(name, allowed, boarding)
 
 
 CLOCK = re.compile(r"(\d{2}):(\d{2}):(\d{2})")
@@ -133,7 +139,7 @@ def _formation_flag():
         return np.asarray(image.convert("L"))
 
 
-def named_formation(image, ocr, wanted):
+def named_formations(image, ocr, wanted):
     """Read each individually visible flag tab, matching the whole OCR label."""
     left, top = 16, 78
     pixels = np.asarray(image.crop((left, top, 685, 204)))
@@ -171,9 +177,17 @@ def named_formation(image, ocr, wanted):
         selected = ((red > 185) & (green > 145) & (blue < 140)).mean() > 0.14
         badge = np.asarray(image.crop((x + 15, y - 16, x + 47, y + 13)))
         red, green, blue = badge.transpose((2, 0, 1))
+        blocked = ((red > 205) & (green < 100) & (blue < 100)).sum() > 45
+        if blocked:
+            continue
         warned = ((red > 215) & (green > 90) & (green < 177) & (blue < 85)).sum() > 30
         results.append(Preset((x, y + 19), bool(selected), bool(warned)))
-    return results[0] if len(results) == 1 else None
+    return tuple(sorted(results, key=lambda preset: preset.point))
+
+
+def named_formation(image, ocr, wanted):
+    matches = named_formations(image, ocr, wanted)
+    return matches[0] if len(matches) == 1 else None
 
 
 def own_detail(image, items):
@@ -261,6 +275,7 @@ class OwnBearRally:
         self.path = path
         self.key = "bear-trap"
         self.next_check = 0.0
+        self.priority_wait = False
         self._reported_due = None
         self._next_arrival = None
         self._last_opened_due = None
@@ -271,8 +286,8 @@ class OwnBearRally:
         image, view = normalized(raw)
         return raw, image, view
 
-    def _paired(self, predicate, label):
-        first, _ = self.flow.await_page(predicate, label, seconds=4)
+    def _paired(self, predicate, label, *, first_seconds=4):
+        first, _ = self.flow.await_page(predicate, label, seconds=first_seconds)
         for _ in range(2):
             second, view = self.flow.await_page(predicate, label, seconds=3)
             if first == second:
@@ -453,25 +468,32 @@ class OwnBearRally:
 
         first_raw, first_image, _ = self._frame()
         second_raw, second_image, _ = self._frame()
+        first = read_compact_countdown_rows(first_raw) if self._known_world(first_raw) else ()
+        second = read_compact_countdown_rows(second_raw) if self._known_world(second_raw) else ()
+        running = same_green_rally(
+            tuple(row for row in first if row.phase == "rallying"),
+            tuple(row for row in second if row.phase == "rallying"),
+        )
+        if running and running.seconds:
+            self.priority_wait = False
+            self.next_check = time.time() + running.seconds
+            flow.report(f"特殊集结剩余 {running.seconds // 60:02}:{running.seconds % 60:02}")
+            return
+        self.priority_wait = True
         if self.split_queue(first_image) or self.split_queue(second_image):
-            # A live special section belongs to the owned rally. Let it clear
-            # independently of the ordinary march count.
-            self.next_check = now + 15
+            self.next_check = now + 3
             return
         first_proof = self._world_queue(first_raw)
         second_proof = self._world_queue(second_raw)
         if not first_proof or not second_proof:
-            self.next_check = now + 15
+            self.next_check = now + 3
             return
         if (first_proof[0].used, first_proof[0].total) != (second_proof[0].used, second_proof[0].total):
             self.next_check = now + 1
             return
-        first = read_compact_countdown_rows(first_raw)
-        second = read_compact_countdown_rows(second_raw)
         owned = [row for row in (*first, *second, *first_proof[1], *second_proof[1]) if row.owner == "own"]
         if owned:
-            timers = [row.seconds for row in owned if row.seconds is not None]
-            self.next_check = now + max(3, min(timers, default=15))
+            self.next_check = now + 3
             return
 
         if self._centered_trap(second_raw, second_image):
@@ -486,7 +508,8 @@ class OwnBearRally:
     def finish_opening(self):
         flow = self.flow
         self._open_formation()
-        (preset, _), view = self._paired(self._formation, f"已保存的「{self.settings.formation}」编组")
+        (preset, _), view = self._paired(
+            self._formation, f"已保存的「{self.settings.formation}」编组", first_seconds=20)
         if preset.warned:
             raise ValueError(f"「{self.settings.formation}」编组显示占用提醒")
         if not preset.selected:
@@ -510,6 +533,7 @@ class OwnBearRally:
             raise ValueError("游戏拒绝自开巨熊集结")
         record_dispatch(flow.day, self.key, expires=expires, confirm=True, path=self.path)
         self.next_check = expires
+        self.priority_wait = False
         flow.report(f"已用「{self.settings.formation}」自开一队巨熊集结")
         if receipt == "detail":
             flow.await_page(lambda raw, image: flow.read(image, own_detail), "自己发起的巨熊详情", seconds=3)

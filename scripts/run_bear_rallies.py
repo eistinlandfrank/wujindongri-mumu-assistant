@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import datetime, timedelta
 import json
 from pathlib import Path
@@ -23,7 +23,7 @@ from wjdr_backend import (
     DeviceLease, MuMuADB, match_beast_rally_progress_sidebar_expanded, match_beast_rally_world_search,
     _atomic_json_write,
 )
-from wjdr_bear_combined import CombinedBearSettings, OwnBearRally, trap_card, trap_territory_entry
+from wjdr_bear_combined import CombinedBearSettings, OwnBearRally, named_formations, trap_card, trap_territory_entry
 from wjdr_bear import (
     POLL_SECONDS, TRAP_END, ZONE, PageTimeout, _color, _in, _read_ledger,
     account_file, compact, ledger, nickname, normalized, record_dispatch, selected_soldiers,
@@ -39,6 +39,7 @@ RATIO = ("1", "1", "98")
 RATIO_LABELS = tuple(f"{value}%" for value in RATIO)
 RATIO_INPUT_ROWS = (578, 738, 898)
 CLOCK = re.compile(r"(\d{1,2}):(\d{2}):(\d{2})")
+QUEUE_RECHECK_GAP = 45
 
 
 def clock_seconds(text):
@@ -48,6 +49,19 @@ def clock_seconds(text):
         if minutes < 60 and secs < 60:
             return 3600 * hours + 60 * minutes + secs
     return None
+
+
+def readable_rally_rows(items):
+    times = [(row, compact(row.text).strip("()。·-")) for row in items if 600 <= row.x <= 738]
+    for row in items:
+        if not row.text.startswith("集结中:") or clock_seconds(row.text) is not None:
+            yield row
+        elif 480 <= row.x <= 580:
+            clocks = [(other, text) for other, text in times
+                      if abs(other.y - row.y) <= 10 and CLOCK.fullmatch(text)]
+            if len(clocks) == 1:
+                other, text = clocks[0]
+                yield replace(row, text=f"集结中:{text}", right=other.right)
 
 
 def late_warning(image, items):
@@ -84,6 +98,8 @@ def list_bottom_edge(image):
 
 class RatioBearFlow(WarBearFlow):
     own = None
+    join_formation = None
+    next_join_check = 0.0
 
     def require_active(self):
         if self.input_stopped():
@@ -172,11 +188,10 @@ class RatioBearFlow(WarBearFlow):
             return None
         # This mode requires a readable timer. The existing named mode can
         # fall back to five minutes when OCR only identifies the timer label.
-        items = [row for row in self.ocr_lines
-                 if not row.text.startswith("集结中:") or clock_seconds(row.text) is not None]
+        items = list(readable_rally_rows(self.ocr_lines))
         visible_names = {nickname(row.text.lstrip(".,·、~`'@")) for row in items
                          if 264 <= row.x <= 382 and 200 <= row.y <= 1070}
-        if self.own is not None:
+        if self.own is not None and self.own.settings.captains is not None:
             visible_names.intersection_update(self.own.settings.captains)
         now = time.time()
         return [rally for rally in war_rallies(image, items, visible_names)
@@ -190,7 +205,12 @@ class RatioBearFlow(WarBearFlow):
 
     def checked_formation(self, raw, image):
         controls = self.form(raw, image)
-        if not controls or self.footer(image) != RATIO_LABELS:
+        if not controls:
+            return None
+        if self.join_formation:
+            if not any(preset.selected for preset in self.join_presets(raw, image)):
+                return None
+        elif self.footer(image) != RATIO_LABELS:
             return None
         dispatch, _ = controls
         travel = next((value for row in self.ocr_lines
@@ -203,6 +223,24 @@ class RatioBearFlow(WarBearFlow):
         if troops:
             return dispatch, troops, travel
         return None
+
+    def join_presets(self, raw, image):
+        if self.form(raw, image):
+            return named_formations(image, lambda crop: embedded_text(self.ocr, crop), self.join_formation)
+        return ()
+
+    def read_join_preset(self, raw, image):
+        return min(self.join_presets(raw, image),
+                   key=lambda preset: (preset.warned, not preset.selected, preset.point), default=None)
+
+    def select_join_preset(self):
+        label = f"已保存的「{self.join_formation}」上车编组"
+        first, _ = self.await_page(self.read_join_preset, label, seconds=4)
+        preset, view = self.await_page(self.read_join_preset, label, seconds=3)
+        if first.point != preset.point:
+            raise PageTimeout("上车编组位置仍在变化")
+        if not preset.selected:
+            self.tap(preset.point, view)
 
     def receipt(self, raw, image):
         if cancel := self.read(image, late_warning):
@@ -233,15 +271,35 @@ class RatioBearFlow(WarBearFlow):
         controls = self.form(raw, image)
         if not controls:
             raise PageTimeout("出征页不再可确认")
-        if self.footer(image) != RATIO_LABELS:
+        if self.join_formation:
+            try:
+                self.select_join_preset()
+            except PageTimeout:
+                self.back_from_form()
+                self.next_join_check = time.time() + 15
+                self.report(f"这次未核对到可用的「{self.join_formation}」，留在集结列表等编组")
+                return False
+        elif self.footer(image) != RATIO_LABELS:
             self.apply_ratio(controls[1], view)
-        first, _ = self.await_page(self.checked_formation, "核对比例 1:1:98 和兵力", seconds=4)
-        (dispatch, troops, travel), view = self.await_page(self.checked_formation, "复核出征配置", seconds=3)
+        verification = f"核对「{self.join_formation}」已选和兵力" if self.join_formation else "核对比例 1:1:98 和兵力"
+        try:
+            first, _ = self.await_page(self.checked_formation, verification, seconds=4)
+            (dispatch, troops, travel), view = self.await_page(self.checked_formation, "复核出征配置", seconds=3)
+        except PageTimeout:
+            if not self.join_formation:
+                raise
+            self.back_from_form()
+            self.next_join_check = time.time() + 15
+            self.report(f"「{self.join_formation}」还未通过选中和兵力复核，继续在列表等")
+            return False
         if troops != first[1]:
             raise PageTimeout("出征兵力仍在变化")
         if (rally.room is not None and troops > rally.room) or travel is None or expiry <= time.time() + travel + 5:
             self.ignored[key] = expiry
             self.report("集结剩余兵力或到达时间未满足要求，继续找下一条")
+            self.back_from_form()
+            return False
+        if self.own is not None and time.time() >= self.own.next_check:
             self.back_from_form()
             return False
 
@@ -359,7 +417,11 @@ class RatioBearFlow(WarBearFlow):
         last_motion = time.monotonic()
         next_scroll = 0.0
         toward_bottom = True
+        scan_descent = self.own is not None and self.own.settings.captains is None
+        bottom_held = False
+        edge_seen_at = None
         board_after = 0.0
+        retry_full_check_at = 0.0
 
         def check_world():
             nonlocal board_after
@@ -380,8 +442,30 @@ class RatioBearFlow(WarBearFlow):
                     self.return_to_world()
                     at_war = False
                 self.own.open_if_due()
-                used, total = check_world()
+                if not self.own.priority_wait:
+                    used, total = check_world()
+            if self.own is not None and self.own.priority_wait:
+                self.stop.wait(POLL_SECONDS)
+                continue
             if total and used >= total:
+                if at_war:
+                    if time.time() < retry_full_check_at:
+                        self.stop.wait(POLL_SECONDS)
+                        continue
+                    self.return_to_world()
+                    at_war = False
+                    if self.own is not None:
+                        self.own.clear_arrival()
+                    used, total = check_world()
+                    self.report(f"野外行军 {capacity_text()}")
+                    if total and used >= total:
+                        retry_full_check_at = 0.0
+                        self.report("队列已满，在野外等待回兵")
+                    else:
+                        retry_full_check_at = time.time() + QUEUE_RECHECK_GAP
+                        self.report("已校准这批队列，留在集结列表补位")
+                if not total or used < total:
+                    continue
                 if self.own is not None and (due := self.own.expired_arrival()) is not None:
                     used = total - 1
                     board_after = due + 20
@@ -397,17 +481,19 @@ class RatioBearFlow(WarBearFlow):
             if not at_war:
                 self.open_war()
                 at_war = True
-                if self.own is not None:
+                if self.own is not None and not scan_descent:
                     self.reach_bottom()
                 last_position = None
                 toward_bottom = True
+                bottom_held = False
+                edge_seen_at = None
             image, view = normalized(self.target.screenshot(timeout=3))
             eligible = self.eligible(image)
             if eligible is None:
                 self.await_page(lambda raw, image: self.read(image, war_page), "联盟战争列表", seconds=4)
                 continue
             if eligible:
-                if time.time() < board_after:
+                if time.time() < max(board_after, self.next_join_check):
                     self.stop.wait(POLL_SECONDS)
                     continue
                 pick = random.choice(eligible)
@@ -419,9 +505,10 @@ class RatioBearFlow(WarBearFlow):
                 if match is not None:
                     if self.board_one(match, view, seen_at):
                         count = len(ledger(self.path, self.day))
-                        self.report(f"按 1:1:98 出征 · 本轮已出征 {count} 次")
+                        label = f"用「{self.join_formation}」出征" if self.join_formation else "按 1:1:98 出征"
+                        self.report(f"{label} · 本轮已出征 {count} 次")
                         used += 1
-                        if self.own is None or not total or used >= total:
+                        if self.own is None or not total:
                             self.return_to_world()
                             at_war = False
                             if self.own is not None:
@@ -430,22 +517,37 @@ class RatioBearFlow(WarBearFlow):
                             self.report(f"野外行军 {capacity_text()}")
                             if total and used >= total:
                                 self.report("队列已满，在野外等待回兵")
-                        else:
+                        elif used < total:
                             self.report(f"本次连续补位已计 {used}/{total}，继续看集结列表")
+                        elif time.time() < retry_full_check_at:
+                            self.report(f"本次连续补位已计 {used}/{total}，留在列表等占用更新")
                     last_position = None
                     toward_bottom = True
                 continue
-            if self.own is not None:
+            if self.own is not None and (not scan_descent or bottom_held):
                 self.stop.wait(POLL_SECONDS)
                 continue
             position = list_position(image)
             now = time.monotonic()
+            if scan_descent and list_bottom_edge(image):
+                if edge_seen_at is None:
+                    edge_seen_at = now
+                elif now - edge_seen_at >= 0.3:
+                    bottom_held = True
+                    self.report("已到列表底部，停住等最下面的集结")
+                self.stop.wait(POLL_SECONDS)
+                continue
+            edge_seen_at = None
             changed = last_position is None or np.abs(last_position - position).mean() > 5
             if changed:
                 last_motion = now
             at_end = not changed and now - last_motion >= 0.8
             if now >= next_scroll and (changed or at_end):
                 if at_end:
+                    if scan_descent:
+                        bottom_held = True
+                        self.report("已到列表底部，停住等最下面的集结")
+                        continue
                     toward_bottom = not toward_bottom
                 self.scroll(view, toward_bottom=toward_bottom)
                 last_position = position
@@ -517,7 +619,8 @@ def report_status(flow):
             flow.report("自开集结有一笔回执待核实")
 
 
-def run_account(account, stop, *, status, event_end, use_combined=False, settings=None, save_config=False):
+def run_account(account, stop, *, status, event_end, use_combined=False, settings=None, save_config=False,
+                join_formation=None):
     def report(message):
         print(f"{datetime.now(ZONE):%H:%M:%S} [{account}] {message}", flush=True)
 
@@ -549,15 +652,17 @@ def run_account(account, stop, *, status, event_end, use_combined=False, setting
                 if not config_path.is_file():
                     raise ValueError("尚未保存自开集结的编组名和车头名单")
                 saved = json.loads(config_path.read_text(encoding="utf-8"))
-                settings = CombinedBearSettings.make(saved["formation"], saved["captains"])
+                settings = CombinedBearSettings.make(saved["formation"], saved["captains"], saved.get("join_formation"))
             if save_config:
                 _atomic_json_write(config_path, asdict(settings))
-                report(f"已保存编组「{settings.formation}」及 {len(settings.captains)} 个车头")
+                captains = "随机上车" if settings.captains is None else f"{len(settings.captains)} 个车头"
+                report(f"已保存编组「{settings.formation}」及{captains}设置")
                 return True
         if not target.foreground_is_game():
             raise ValueError("请先在这个实例中打开并登录无尽冬日")
         with TemporaryDirectory(prefix="wjdr-bear-ocr-") as scratch, FortressOcr(Path(scratch), stop) as ocr:
             flow = RatioBearFlow(target, stop, ocr, {}, path, report)
+            flow.join_formation = join_formation or (settings.join_formation if settings else None)
             if settings is not None:
                 flow.own = OwnBearRally(flow, settings, account_file(identity, "own_rally"))
             if status:
@@ -599,20 +704,26 @@ def main():
     parser.add_argument("--status", action="store_true", help="仅查看状态，不执行游戏操作")
     parser.add_argument("--combined", action="store_true", help="使用本账号已保存的编组和车头名单")
     parser.add_argument("--own-formation", help="自开集结用的已保存编组名")
-    parser.add_argument("--captain", action="append", help="加入名单内的车头，可以重复传入")
+    parser.add_argument("--join-formation", help="加入集结用的已保存编组名")
+    captains = parser.add_mutually_exclusive_group()
+    captains.add_argument("--captain", action="append", help="加入名单内的车头，可以重复传入")
+    captains.add_argument("--random-captains", action="store_true", help="自开后随机加入可上车的巨熊集结")
     parser.add_argument("--save-config", action="store_true", help="只保存配置，不执行游戏操作")
     args = parser.parse_args()
+    if args.join_formation is not None:
+        args.join_formation = compact(args.join_formation)
+        if not args.join_formation or len(args.join_formation) > 32:
+            parser.error("请填写 1 到 32 个字符的上车编组名")
     try:
         event_end = datetime.strptime(args.event_end, "%H:%M").time()
     except ValueError:
         parser.error("活动结束时间须使用 HH:MM")
-    values = (args.own_formation, args.captain)
     settings = None
-    if any(values):
-        if not all(values):
-            parser.error("请同时传入 --own-formation 和 --captain")
+    if args.own_formation or args.captain or args.random_captains:
+        if not args.own_formation or not (args.captain or args.random_captains):
+            parser.error("请同时传入 --own-formation 及 --captain 或 --random-captains")
         try:
-            settings = CombinedBearSettings.make(args.own_formation, args.captain)
+            settings = CombinedBearSettings.make(args.own_formation, args.captain, args.join_formation)
         except (TypeError, ValueError) as error:
             parser.error(str(error))
     if args.save_config and (settings is None or args.status):
@@ -623,7 +734,7 @@ def main():
     with ThreadPoolExecutor(max_workers=len(accounts)) as executor:
         tasks = [executor.submit(run_account, account, stop, status=args.status, event_end=event_end,
                                  use_combined=args.combined or settings is not None,
-                                 settings=settings, save_config=args.save_config)
+                                 settings=settings, save_config=args.save_config, join_formation=args.join_formation)
                  for account in accounts]
         results = [task.result() for task in tasks]
     return 0 if all(results) else 1
