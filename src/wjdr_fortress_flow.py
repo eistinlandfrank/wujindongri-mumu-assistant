@@ -1422,10 +1422,13 @@ def run_route(target, ocr, stop_event, run, save, *, notify, on_timeout, rate=10
     resume_marches = None
     checked_keys = set()
     mail_key_checks = set()
+    keys_only = run.get("keys_only", False)
+    if keys_only:
+        notify("仅领取已登记的钥匙 · 返回后直接等待联盟邮件")
     while not stop_event.is_set():
         normal_station = run["index"] < len(run["route"])
         deferred = run.get("deferred_victory", {})
-        remaining_sites = normal_station or bool(deferred)
+        remaining_sites = not keys_only and (normal_station or bool(deferred))
         key_visit = _next_key(run, start_return=not remaining_sites)
         if key_visit:
             due, tag = key_visit
@@ -1444,7 +1447,8 @@ def run_route(target, ocr, stop_event, run, save, *, notify, on_timeout, rate=10
             now = datetime.now(fortress.SHANGHAI)
             missed = [f"{tag} {due:%H:%M:%S}" for due, tag in fortress.key_windows(run)
                       if fortress.key_return_by(run, tag, due) <= now]
-            return "堡垒路线已完成" + (f" · 超过钥匙截止：{'、'.join(missed)}" if missed else "")
+            finished = "钥匙流程已完成" if keys_only else "堡垒路线已完成"
+            return finished + (f" · 超过钥匙截止：{'、'.join(missed)}" if missed else "")
 
         requested = (run["route"][run["index"]] if normal_station
                      else next(stop for stop in run["route"] if stop["alliance"] in deferred))
