@@ -478,7 +478,8 @@ def _scroll_war_list(target, stop_event, frame, *, up=True, wide=False):
     target.shell(["input", "swipe", *map(str, (*start, *end, duration_ms))], timeout=2)
 
 
-def read_march_arrivals(target, ocr, stop_event, station, until, *, decide=None, on_rally=None, boarding=None):
+def read_march_arrivals(target, ocr, stop_event, station, until, *, decide=None, on_rally=None,
+                        boarding=None, solo_pending=None, on_solo_empty=None):
     tag = station["alliance"]
     tabs = march_tabs(station)
     names_by_tab = {
@@ -499,6 +500,8 @@ def read_march_arrivals(target, ocr, stop_event, station, until, *, decide=None,
     completed = False
     badge_reader = ThreadPoolExecutor(max_workers=1, thread_name_prefix="fortress-solo-badge") if len(tabs) == 2 else None
     badge_handled = False
+    next_solo_review = 0.0
+    solo_empty_since = None
     waiting_board_frame = False
     try:
         while not stop_event.is_set():
@@ -512,6 +515,7 @@ def read_march_arrivals(target, ocr, stop_event, station, until, *, decide=None,
                            if badge_reader is not None and selected == "集结" else None)
             lines = ocr(image)
             if _war_tab(image, lines) != selected:
+                solo_empty_since = None
                 if boarding is not None:
                     boarding.reset()
                 if monotonic() - page_seen >= fortress.RECOVERY_SECONDS:
@@ -521,10 +525,11 @@ def read_march_arrivals(target, ocr, stop_event, station, until, *, decide=None,
             page_seen = monotonic()
             if badge_check is not None:
                 badge = badge_check.result()
-                if badge and not badge_handled:
+                due_review = solo_pending is not None and solo_pending() and page_seen >= next_solo_review
+                if (due_review or (badge and not badge_handled)):
                     if boarding is not None:
                         boarding.reset()
-                    badge_handled = True
+                    badge_handled = badge
                     _, selected = _switch_war_tab(target, ocr, stop_event, frame, "单人")
                     previous = ()
                     previous_rallies = {}
@@ -547,6 +552,16 @@ def read_march_arrivals(target, ocr, stop_event, station, until, *, decide=None,
                 previous = current
             else:
                 previous = ()
+            review_empty = (selected == "单人" and solo_pending is not None and solo_pending()
+                            and not current and fortress.solo_war_empty(lines))
+            if review_empty:
+                if solo_empty_since is None:
+                    solo_empty_since = page_seen
+                elif page_seen - solo_empty_since >= fortress.RECOVERY_SECONDS:
+                    on_solo_empty(observed)
+                    review_empty = False
+            else:
+                solo_empty_since = None
             decision = decide(confirmed, selected) if decide is not None else confirmed or None
             if decision is not None and (boarding is None or not isinstance(decision, VictoryWatch)):
                 completed = True
@@ -564,7 +579,8 @@ def read_march_arrivals(target, ocr, stop_event, station, until, *, decide=None,
                         if prior is not None and abs(departure - prior) <= fortress.MARCH_TIME_TOLERANCE:
                             on_rally(name, min(departure, prior))
                 previous_rallies = active_rallies
-                if boarding is not None and boarding.observe(frame, image, gathering, names_by_tab[selected], observed):
+                if (boarding is not None
+                        and boarding.observe(frame, image, gathering, names_by_tab[selected], observed)):
                     previous = ()
                     waiting_board_frame = False
                     page_seen = monotonic()
@@ -607,12 +623,14 @@ def read_march_arrivals(target, ocr, stop_event, station, until, *, decide=None,
                 completed = True
                 return decision
             inspect_other = len(tabs) == 2 and selected == "单人"
-            if (selected not in tabs or inspect_other) and monotonic() >= next_switch:
+            if (selected not in tabs or (inspect_other and not review_empty)) and monotonic() >= next_switch:
                 if boarding is not None:
                     boarding.reset()
                 next_tab = "单人" if selected == "集结" else "集结"
                 started_switch = monotonic()
                 _, selected = _switch_war_tab(target, ocr, stop_event, frame, next_tab)
+                if selected == "集结":
+                    next_solo_review = monotonic() + fortress.RECOVERY_SECONDS
                 previous = ()
                 previous_rallies = {}
                 page_seen = monotonic()
@@ -806,9 +824,28 @@ def _watch_station_marches(target, ocr, stop_event, run, station, occupied, chec
             rally_departures[name] = departure
             notify(f"[{tag}] {name} · 集结预计 {departure:%H:%M:%S} 出发，等待行军计时")
 
-    rally_options = {"on_rally": announce_rally} if "集结" in march_tabs(station) else {}
+    def solo_pending():
+        now = datetime.now(fortress.SHANGHAI)
+        return any(row["tab"] == "单人" and fortress.parse_stamp(row["arrival"]) > now for row in saved)
+
+    def cancel_solo_forecasts(observed):
+        cancelled = [row for row in saved if row["tab"] == "单人"
+                     and fortress.parse_stamp(row["arrival"]) > observed + fortress.MARCH_TIME_TOLERANCE]
+        if not cancelled:
+            return
+        saved[:] = [row for row in saved if row not in cancelled]
+        for row in cancelled:
+            seen.pop((row["target"], row["tab"], row["arrival"]), None)
+        save()
+        for row in cancelled:
+            notify(f"[{tag}] {row['target']} 单人行军已消失，撤销 {row['arrival'][-8:]} 的预计到达和钥匙时间")
+
+    tabs = march_tabs(station)
+    rally_options = {"on_rally": announce_rally} if "集结" in tabs else {}
     if tag in run.get("rally_joins", []) and rally_options:
         rally_options["boarding"] = FortressBoarding(target, ocr, stop_event, run, tag, save, notify)
+    if "单人" in tabs:
+        rally_options.update(solo_pending=solo_pending, on_solo_empty=cancel_solo_forecasts)
     return read_march_arrivals(target, ocr, stop_event, station, None, decide=decide, **rally_options)
 
 
@@ -1266,6 +1303,7 @@ def run_route(target, ocr, stop_event, run, save, *, notify, on_timeout, rate=10
     victory_read_failed = False
     waiting_notice = False
     waiting_on_list = False
+    resume_marches = None
     checked_keys = set()
     mail_key_checks = set()
     while not stop_event.is_set():
@@ -1355,13 +1393,22 @@ def run_route(target, ocr, stop_event, run, save, *, notify, on_timeout, rate=10
                 wanted = len(station["targets"]) - len(_missed_victory_targets(run, station))
                 names = "、".join(f"{entry['kind']}{entry['number']}" for entry in station["targets"])
                 notify(f"[{tag}] 已识别目标 {names}")
-            notify(f"[{tag}] 核对堡垒报名，跟踪对应行军和胜利邮件")
-
             def watch_march(occupied):
                 return _watch_station_marches(target, ocr, stop_event, run, station, occupied,
                                                 checked_keys, save, notify)
 
-            occupation = _occupation(target, ocr, stop_event, station, watch_march=watch_march)
+            if resume_marches and resume_marches[0] == tag:
+                _, received_at = resume_marches
+                resume_marches = None
+                _close_known_overlay(target, ocr, stop_event)
+                tolerance = timedelta(seconds=fortress.RECOVERY_SECONDS) + fortress.MARCH_TIME_TOLERANCE
+                matched = {row["target"] for row in run.get("march_forecast", {}).get(tag, ())
+                           if abs(fortress.parse_stamp(row["arrival"]) - received_at) <= tolerance}
+                occupied = tuple((name[:2], int(name[2:])) for name in matched) if len(matched) == 1 else ()
+                occupation = watch_march(occupied)
+            else:
+                notify(f"[{tag}] 核对堡垒报名，跟踪对应行军和胜利邮件")
+                occupation = _occupation(target, ocr, stop_event, station, watch_march=watch_march)
             if not occupation:
                 continue
             if isinstance(occupation, tuple):
@@ -1454,5 +1501,6 @@ def run_route(target, ocr, stop_event, run, save, *, notify, on_timeout, rate=10
                 if watch is None:
                     waiting_on_list = False
                     waiting_notice = False
+                    resume_marches = (tag, mail.stamp)
                     notify(f"[{tag}] 这一波奖励已领取，返回联盟战争跟踪下一波")
     raise InterruptedError()

@@ -757,6 +757,11 @@ def solo_war_badge_visible(image) -> bool:
     return np.count_nonzero((red > 150) & (red - green > 75) & (red - blue > 60)) >= 24
 
 
+def solo_war_empty(lines) -> bool:
+    return "当前暂无战事" in _text_in(lines, (210, 515, 460, 680))
+
+
+
 def _march_seconds(texts, phase="行军中"):
     # OCR can split the status and clock into two lines on the same card.
     text = "".join(compact(part) for part in texts)
@@ -1120,7 +1125,7 @@ def scan_registration_carousel(target, ocr, stop_event, count: int):
 
     frame, view = _wait_alliance_page(target, ocr, stop_event, read_view, "未确认报名卡片及数量")
     observed = {}
-    for start, end in ((537, 372), (139, 304)):
+    for start, end in ((139, 304), (537, 372)):
         for _ in range(count - len(TARGET_CARD_LEFTS) + 2):
             for _, key, occupied in view:
                 if key in observed and observed[key] != occupied:
@@ -2859,7 +2864,7 @@ def open_recent_victory_mail(
 def open_fortress_activity(target, ocr, stop_event) -> tuple[Image.Image, list[dict]]:
     image, lines = open_game_screen(target, ocr, stop_event, "activity")
     strip_box = (20, 95, 650, 167)
-    toward_earlier = None
+    toward_earlier = True
     before_swipe = None
     blocked = set()
     wider_swipes = set()
@@ -2936,13 +2941,6 @@ def open_fortress_activity(target, ocr, stop_event) -> tuple[Image.Image, list[d
             return image, ocr(image)
         if not (regular_activity_picture(fresh) or is_regular_activity(lines)):
             break
-        tabs = _text_in(lines, (35, 131, 655, 170))
-        before_target = any(label in {"日历", "全军参战", "全军參战", "联盟争霸赛"} for label in tabs)
-        after_target = any(any(key in label for key in ("巨熊", "霜龙", "乔伊", "王城", "社区")) for label in tabs)
-        if before_target != after_target:
-            toward_earlier = after_target
-        if toward_earlier is None:
-            toward_earlier = False
         if toward_earlier in blocked:
             toward_earlier = not toward_earlier
         if toward_earlier in wider_swipes:
