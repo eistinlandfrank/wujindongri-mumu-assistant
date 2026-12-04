@@ -2923,7 +2923,7 @@ def open_recent_victory_mail(
 def open_fortress_activity(target, ocr, stop_event, *, notify=None) -> tuple[Image.Image, list[dict]]:
     image, lines = open_game_screen(target, ocr, stop_event, "activity")
     strip_box = (20, 95, 650, 167)
-    toward_earlier = True
+    toward_earlier = False
     before_swipe = None
     blocked = set()
     wider_swipes = set()
@@ -3001,9 +3001,10 @@ def open_fortress_activity(target, ocr, stop_event, *, notify=None) -> tuple[Ima
         if not (regular_activity_picture(fresh) or is_regular_activity(lines)):
             break
         if toward_earlier in blocked:
+            previous_direction = "从左往右" if toward_earlier else "从右往左"
             toward_earlier = not toward_earlier
             if notify:
-                notify("常规活动标签 · 向右两次未移动，改向左找堡垒争夺")
+                notify(f"常规活动标签 · {previous_direction}划了两次，活动栏未移动，反向找堡垒争夺")
         if toward_earlier in wider_swipes:
             left, right = (108, 334) if toward_earlier else (565, 339)
         else:
