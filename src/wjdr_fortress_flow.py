@@ -110,13 +110,24 @@ def _close_known_overlay(target, ocr, stop_event):
             return result if result in {"root", "mail", "alliance"} else None
 
         fortress.tap_verified_transition(target, stop_event, frame, (636, 36))
-        frame, visible = fortress._wait_alliance_page(
-            target, ocr, stop_event, after_detail,
-            "关闭奖励邮件详情后的页面未确认")
+        try:
+            frame, visible = fortress._wait_alliance_page(
+                target, ocr, stop_event, after_detail, "关闭奖励邮件详情后的页面未确认")
+        except fortress.PageNotVerified:
+            def recovery_page(image, lines):
+                state = page(image, lines)
+                return state if state in {"root", "mail", "alliance", "mail-detail"} else None
+
+            frame, visible = fortress._wait_alliance_page(
+                target, ocr, stop_event, recovery_page, "关闭后无法重新核对奖励邮件页面")
+            if visible == "mail-detail":
+                _detail_back(target, ocr, stop_event)
+                frame, visible = fortress._wait_alliance_page(
+                    target, ocr, stop_event, after_detail, "返回奖励邮件列表后的页面未确认")
     if visible in {"activity", "mail"}:
         fortress.tap_verified_transition(target, stop_event, frame, (37, 36) if visible == "activity" else (636, 36))
         frame, _ = fortress._wait_alliance_page(
-            target, ocr, stop_event, lambda _im, lines: fortress.is_game_root(lines), "返回野外的结果未确认")
+            target, ocr, stop_event, lambda image, lines: page(image, lines) == "root", "返回野外的结果未确认")
         visible = "root"
     return frame if visible == "root" else None
 
@@ -127,6 +138,26 @@ def _visit(target, ocr, stop_event, run, tag, save, notify, on_timeout, rate, du
     result = fortress.enter_route_alliance(target, ocr, stop_event, run, tag, save, leave_current=True,
                                          notify=notify, on_timeout=on_timeout, return_by=due, rapid_rate=rate,
                                          verified_root=root, **exit_window)
+    recovered = False
+    if (not result.joined and result.message.endswith("连点已停止，入盟结果待核对")
+            and (due is None or datetime.now(fortress.SHANGHAI) < due)):
+        def verify_join(image, lines):
+            if fortress.is_alliance_relocation_prompt(lines):
+                return "relocation"
+            return "joined" if fortress.joined_tag_matches(image, lines, ocr, tag) else None
+
+        try:
+            _, confirmed = fortress._wait_alliance_page(target, ocr, stop_event, verify_join, "入盟状态无法重新确认")
+            if confirmed == "relocation":
+                _close_known_overlay(target, ocr, stop_event)
+                fortress._wait_alliance_page(
+                    target, ocr, stop_event, lambda im, ln: verify_join(im, ln) == "joined",
+                    "关闭迁城提示后未能确认目标联盟")
+        except fortress.PageNotVerified:
+            pass
+        else:
+            recovered = True
+            result = fortress.AllianceVisit(True, f"[{tag}] 已补核入盟结果")
     if not result.joined:
         raise AllianceNotJoined(result)
     save_needed = run.get("current_alliance") != tag
@@ -138,6 +169,9 @@ def _visit(target, ocr, stop_event, run, tag, save, notify, on_timeout, rate, du
             "state": "joined", "method": "direct", "confirmed": True,
             "started_at": fortress.parse_stamp(run["round_start"]).timestamp(),
         }
+        save_needed = True
+    elif recovered:
+        run["applications"][tag].update(state="joined", confirmed=True)
         save_needed = True
     if save_needed:
         save()
@@ -297,12 +331,27 @@ def _open_war(target, ocr, stop_event, tag):
         match = entry(image, lines)
         return match if match and match[0] in allowed else None
 
+    previous_page = None
     for _ in range(4):
-        frame, (page, item) = fortress._wait_alliance_page(
-            target, ocr, stop_event, expected, "未核对联盟战争入口和当前联盟")
+        error = "未核对联盟战争入口和当前联盟"
+        try:
+            frame, (page, item) = fortress._wait_alliance_page(target, ocr, stop_event, expected, error)
+        except fortress.PageNotVerified:
+            if previous_page is None:
+                raise
+
+            def recovery_source(image, lines):
+                match = entry(image, lines)
+                return match if match and (match[0] == previous_page or match[0] in allowed) else None
+
+            frame, (page, item) = fortress._wait_alliance_page(target, ocr, stop_event, recovery_source, error)
+            if page == previous_page:
+                _tap(target, stop_event, frame, item)
+                frame, (page, item) = fortress._wait_alliance_page(target, ocr, stop_event, expected, error)
         if page == "war":
             return frame, item
         fortress.tap_verified_transition(target, stop_event, frame, item)
+        previous_page = page
         allowed = transitions[page]
     return fortress._wait_alliance_page(target, ocr, stop_event, _war_tab, "未确认联盟战争页")
 

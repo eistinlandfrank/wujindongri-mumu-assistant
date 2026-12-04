@@ -818,6 +818,17 @@ def control_reward_banner_visible(image: Image.Image) -> bool:
             and gold_fraction((2, 430, 22, 465)) <= 0.15)
 
 
+def victory_banner_top_row_visible(image: Image.Image) -> bool:
+    if not control_reward_banner_visible(image):
+        return False
+    red, green, blue = np.asarray(image.crop((620, 155, 665, 191)), dtype=np.int16).transpose(2, 0, 1)
+    if np.count_nonzero((red >= 170) & (red - green >= 92) & (red - blue >= 84)) < 40:
+        return False
+    red, green, blue = np.asarray(image.crop((584, 198, 660, 290)), dtype=np.int16).transpose(2, 0, 1)
+    gift = (red > 135) & (blue > 100) & (red - green > 45) & (blue - green > 35)
+    return np.count_nonzero(gift) >= 30 and np.count_nonzero(gift.sum(axis=0)) >= 4
+
+
 def read_control_reward(image, lines, ocr=None) -> ControlReward | None:
     if not any(text.endswith("邮件") for text in _text_in(lines, (0, 0, 120, 66))):
         return None
@@ -2465,6 +2476,7 @@ def open_recent_victory_mail(
     """Open one visible candidate; the detail header remains the claim gate."""
     open_game_screen(target, ocr, stop_event, "mail")
     reviewed = set()
+    banner_row = (176, None, None)
 
     def within_arrival_window(stamp):
         return not arrival_windows or any(start <= stamp <= end for start, end in arrival_windows)
@@ -2497,7 +2509,11 @@ def open_recent_victory_mail(
                 continue
             if (y, title, stamp) not in reviewed:
                 choices.append((not gift, stamp is None, stamp or since, y, title, stamp))
-        return min(choices)[3:] if choices else None
+        if choices:
+            return min(choices)[3:]
+        if expected is None and banner_row not in reviewed and victory_banner_top_row_visible(image):
+            return banner_row
+        return None
 
     for _ in range(3):
         try:
@@ -2507,13 +2523,30 @@ def open_recent_victory_mail(
             raise MailNotYetVisible(str(exc)) from exc
         if stop_event.is_set() or not target.foreground_is_game():
             raise InterruptedError()
-        tap_game_point(target, frame, (312, y + 36))
-        frame, mail = _wait_alliance_page(
-            target, ocr, stop_event, lambda image, lines: read_mail(image, lines, ocr),
-            "胜利邮件详情或右上角发件时间未确认")
-        if mail.title != title:
+        from_banner = (y, title, stamp) == banner_row
+        if from_banner:
+            tap_verified_transition(target, stop_event, frame, (312, y))
+        else:
+            tap_game_point(target, frame, (312, y + 36))
+
+        def detail(image, lines):
+            if from_banner and reward_detail_titles(lines) == {CONTROL_MAIL}:
+                return "control"
+            return read_mail(image, lines, ocr)
+
+        try:
+            frame, mail = _wait_alliance_page(
+                target, ocr, stop_event, detail, "胜利邮件详情或右上角发件时间未确认")
+        except PageNotVerified:
+            if not from_banner:
+                raise
+            _wait_alliance_page(target, ocr, stop_event, alliance_mail_selected, "横幅下打开邮件未确认")
+            reviewed.add(banner_row)
+            continue
+        if not from_banner and mail.title != title:
             raise PageNotVerified("邮件列表与详情标题不一致")
-        if (since <= mail.stamp <= datetime.now(SHANGHAI)
+        if (isinstance(mail, RewardMail) and (not from_banner or mail.title in FORTRESS_MAIL)
+                and since <= mail.stamp <= datetime.now(SHANGHAI)
                 and within_arrival_window(mail.stamp)
                 and (mail.stamp not in known or (mail.title in FORTRESS_MAIL
                      and mail.stamp in repeatable and not mail.claimed))
@@ -2648,12 +2681,29 @@ def collect_reward(target, ocr, stop_event, record, *, claim: bool,
         claim_reward(target, frame)
     else:
         tap_game_point(target, frame, first.claim_point)
-    deadline = time.monotonic() + RECOVERY_SECONDS
-    while time.monotonic() < deadline:
-        if stop_event.is_set():
-            raise InterruptedError()
-        confirmed_frame, observed = capture_reward(target, ocr)
-        if observed == RewardMail(first.stamp, first.title, True, first.claim_point):
-            return complete(confirmed_frame, observed)
-        stop_event.wait(min(0.08, max(0, deadline - time.monotonic())))
+    for attempt in range(2):
+        deadline = time.monotonic() + RECOVERY_SECONDS
+        while time.monotonic() < deadline:
+            if stop_event.is_set():
+                raise InterruptedError()
+            confirmed_frame, observed = capture_reward(target, ocr)
+            if observed == RewardMail(first.stamp, first.title, True, first.claim_point):
+                return complete(confirmed_frame, observed)
+            stop_event.wait(min(0.08, max(0, deadline - time.monotonic())))
+        if attempt:
+            break
+
+        def same_mail(image, lines):
+            mail = read_mail(image, lines, ocr)
+            if mail and (mail.title, mail.stamp, mail.claim_point) == (first.title, first.stamp, first.claim_point):
+                return mail
+            return None
+
+        try:
+            frame, observed = _wait_alliance_page(target, ocr, stop_event, same_mail, "未确认同一封胜利邮件")
+        except PageNotVerified as exc:
+            raise MailClaimUnconfirmed("领取结果未确认，无法复核同一封胜利邮件") from exc
+        if observed.claimed:
+            return complete(frame, observed)
+        tap_verified_transition(target, stop_event, frame, observed.claim_point)
     raise MailClaimUnconfirmed("领取结果未确认，等待游戏显示「已领取」")
