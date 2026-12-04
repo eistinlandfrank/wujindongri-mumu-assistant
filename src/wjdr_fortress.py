@@ -6,7 +6,6 @@ import re
 import time
 import unicodedata
 from collections import Counter, deque
-from contextlib import nullcontext
 from copy import deepcopy
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
@@ -26,7 +25,6 @@ from wjdr_backend import (
 )
 from wjdr_bear import WIDTH as WAR_WIDTH, _detail_title_visible
 from wjdr_fortress_ocr import embedded_text, matches_ui_label
-from wjdr_mumu_ipc import RouteCapture
 
 SHANGHAI = timezone(timedelta(hours=8))
 PROFILE_PATH = CONFIG_DIR / "fortress_routes.json"
@@ -2012,30 +2010,30 @@ def run_rapid_join(target, ocr, stop_event, run, tag, save, *, rate=10, duration
 
     reached_limit = False
     while True:
-        with (target.touch_session() if rate in {None, 100} else nullcontext()) as touch:
-            def tap():
-                ticks.append(time.monotonic())
-                if touch is not None:
-                    touch.touch_request(None if check_only else point)
-                elif not check_only:
-                    target.shell(["cmd", "input", "tap", str(point[0]), str(point[1])], timeout=0.8)
-
-            run_clicker = check_only or not single_first
-            if not check_only and single_first and not stop_event.is_set() and target.foreground_is_game() and inspect():
-                tap()
-                count += 1
-                if notify:
-                    notify(f"[{tag}] 已单点加入，正在核对入盟或提示框")
-                run_clicker = _join_page_still_ready(inspect, stop_event)
-            if run_clicker:
+        run_clicker = check_only or not single_first
+        if not check_only and single_first and not stop_event.is_set() and target.foreground_is_game() and inspect():
+            if stop_event.is_set():
+                raise InterruptedError()
+            target.shell(["cmd", "input", "tap", str(point[0]), str(point[1])], timeout=0.8)
+            count += 1
+            if notify:
+                notify(f"[{tag}] 已单点加入，正在核对入盟或提示框")
+            run_clicker = _join_page_still_ready(inspect, stop_event)
+        if run_clicker:
+            with target.touch_session() as touch:
                 remaining = None if duration is None else max(0, duration - (time.monotonic() - started))
                 if notify:
                     limit = "不限时" if remaining is None else f"剩余 {remaining:.1f} 秒"
-                    speed = "MuMu IPC 最快速度" if rate is None else f"目标每秒 {rate} 次"
-                    notify(f"[{tag}] 开始连点 · {speed} · {limit}")
-                repeated = rapid_join_taps(tap, inspect, stop_event, duration=2.1 if check_only else remaining,
+                    speed = "最快速度" if rate is None else f"目标每秒 {rate} 次"
+                    notify(f"[{tag}] MuMu IPC 连点 · {speed} · {limit}")
+
+                def repeat_tap():
+                    ticks.append(time.monotonic())
+                    touch.touch_request(None if check_only else point)
+
+                repeated = rapid_join_taps(repeat_tap, inspect, stop_event, duration=2.1 if check_only else remaining,
                                             interval=None if rate is None else 1/rate)
-                count += repeated
+            count += repeated
 
         rhythm = ""
         if len(ticks) >= 2:
@@ -2460,17 +2458,10 @@ def tap_game_point(target, frame: Image.Image, normalized_point: tuple[int, int]
 
 
 def tap_verified_transition(target, stop_event, frame, point, *, key_exit_cutoff=None) -> None:
-    if not isinstance(target, RouteCapture):
-        if stop_event.is_set() or not target.foreground_is_game():
-            raise InterruptedError()
-        _check_key_exit_window(key_exit_cutoff)
-        tap_game_point(target, frame, point)
-        return
-    with target.touch_session() as touch:
-        if stop_event.is_set() or not target.foreground_is_game():
-            raise InterruptedError()
-        _check_key_exit_window(key_exit_cutoff)
-        touch.touch_request(map_content_point(point, REFERENCE, frame))
+    if stop_event.is_set() or not target.foreground_is_game():
+        raise InterruptedError()
+    _check_key_exit_window(key_exit_cutoff)
+    tap_game_point(target, frame, point)
 
 
 def open_game_screen(target, ocr, stop_event, entry: str) -> tuple[Image.Image, list[dict]]:

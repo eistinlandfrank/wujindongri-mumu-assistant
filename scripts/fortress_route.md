@@ -58,7 +58,7 @@ python scripts/run_fortress_route.py .\my-route.json --step enter --execute
 
 已在无盟页搜出本站并看到绿色「加入」时，可用 `rapid-enter-check` 做只读节拍检查。`rapid-enter` 在确认目标后按设定频率点击，后台单独检查页面。默认五分钟停止，可通过 `--rapid-minutes` 调整。若游戏结果仍待核对，脚本保留入盟记录并在终端报告。
 
-连点默认每秒 10 次。可加 `--rapid-rate 100` 选择 MuMu IPC 触控，目标间隔 10 毫秒。配合 `rapid-enter-check` 时只测 IPC 往返和节拍。实际游戏输入需要 `rapid-enter`。
+普通按钮与加入的首次单点使用 ADB。进入连续连点后使用 MuMu IPC，默认目标每秒 10 次，可用 `--rapid-rate 100` 将目标间隔设为 10 毫秒。`rapid-enter-check` 只测 IPC 往返和节拍，实际连点用 `rapid-enter`。
 
 填了 `start_at` 的路线可预约首站。预约要求电脑与脚本保持运行，按 `Ctrl+C` 可以取消等待。超过预约时间 30 秒或同一轮已有预约启动记录时，脚本会停止。后续站按占领和邮件进度推进。
 

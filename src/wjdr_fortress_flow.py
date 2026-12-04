@@ -970,19 +970,16 @@ def claim_key_mail(target, ocr, stop_event, run, tag, save, *, settlement=None, 
         current = recover(current, prior)
         confirm_recovery(current)
     elif not current.claimed:
-        with target.touch_session() as touch:
-            if not (fast and fresh_detail):
-                frame, _ = fortress._wait_alliance_page(
-                    target, ocr, stop_event, lambda im, ln: fortress.read_control_reward(im, ln, ocr) == current,
-                    "钥匙领取控件已变化")
-            if stop_event.is_set() or not target.foreground_is_game():
-                raise InterruptedError()
-            receipts[key] = {"stamp": stamp, "state": "pending",
-                             "attempt_at": datetime.now(fortress.SHANGHAI).timestamp()}
-            save()
-            if stop_event.is_set():
-                raise InterruptedError()
-            touch.touch_request(fortress.map_content_point(current.point, fortress.REFERENCE, frame))
+        if not (fast and fresh_detail):
+            frame, _ = fortress._wait_alliance_page(
+                target, ocr, stop_event, lambda im, ln: fortress.read_control_reward(im, ln, ocr) == current,
+                "钥匙领取控件已变化")
+        if stop_event.is_set() or not target.foreground_is_game():
+            raise InterruptedError()
+        receipts[key] = {"stamp": stamp, "state": "pending",
+                         "attempt_at": datetime.now(fortress.SHANGHAI).timestamp()}
+        save()
+        _tap(target, stop_event, frame, current.point)
 
         try:
             acknowledge(current)
