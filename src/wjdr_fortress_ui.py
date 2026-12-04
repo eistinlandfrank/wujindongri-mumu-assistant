@@ -172,7 +172,7 @@ class FortressUI:
         self.fortress_take_keys.setChecked(True)
         fields.addWidget(self.fortress_take_keys)
         self.fortress_check_garrison = QCheckBox("检查驻防是否跳车")
-        self.fortress_check_garrison.setToolTip("集结行军观察最多 30 秒，有安全空档时核对前站的驻防和钥匙时间")
+        self.fortress_check_garrison.setToolTip("集结行军最多观察 30 秒。有安全空档时轮巡前站驻防，倒计时刷新时更新钥匙时间")
         fields.addWidget(self.fortress_check_garrison)
         fields.addStretch()
         layout.addLayout(fields)

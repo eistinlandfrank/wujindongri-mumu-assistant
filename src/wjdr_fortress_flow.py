@@ -771,37 +771,61 @@ def _missed_victory_targets(run, station):
     return {f"{target['kind']}{target['number']}" for target in station["targets"]} & recorded.keys()
 
 
-def _check_prior_garrisons(target, ocr, stop_event, run, tag, arrivals, departures, attempted, save, notify):
+def _check_prior_garrisons(target, ocr, stop_event, run, tag, arrivals, departures, save, notify):
     now = datetime.now(fortress.SHANGHAI)
     next_mail = min(arrival for _, arrival in arrivals) - fortress.VICTORY_MAIL_LEAD
     recovery = timedelta(seconds=fortress.RECOVERY_SECONDS)
-    cutoffs = [fortress.key_return_by(run, key_tag, due) - fortress.KEY_EXIT_PREPARATION
-               for due, key_tag in fortress.key_windows(run)
-               if key_tag != tag and fortress.key_return_by(run, key_tag, due) > now]
-    deadline = min([next_mail - 2 * recovery, *(at - recovery for at in cutoffs),
-                    *(departure - recovery for departure in departures if departure > now)])
-    for key_tag, name in garrison.previous_targets(run, now, tag):
-        remaining = (deadline - datetime.now(fortress.SHANGHAI)).total_seconds()
-        if remaining < garrison.PROBE_SECONDS:
-            break
-        if (key_tag, name) in attempted:
-            continue
-        attempted.add((key_tag, name))
-        notify(f"[{tag}] 行军间隙，核对 [{key_tag}] {name} 驻防")
-        scout = garrison.GarrisonMap(target, ocr, stop_event, monotonic() + garrison.PROBE_SECONDS)
-        try:
-            expires = scout.read(name, key_tag)
-        except (fortress.PageNotVerified, fortress.AdbError, OSError) as error:
-            garrison.GarrisonMap(target, ocr, stop_event, monotonic() + fortress.RECOVERY_SECONDS).restore_world()
-            notify(f"[{key_tag}] {name} 驻防未确认，保留邮件时间 · {error}")
-        else:
-            if garrison.record_countdown(run, key_tag, name, expires, datetime.now(fortress.SHANGHAI)):
+    march_deadline = min([next_mail - 2 * recovery,
+                          *(departure - recovery for departure in departures if departure > now)])
+
+    def time_left(clock):
+        cutoffs = [cutoff - fortress.KEY_EXIT_PREPARATION - recovery
+                   for due, key_tag in fortress.key_windows(run) if key_tag != tag
+                   if (cutoff := fortress.key_return_by(run, key_tag, due)) > clock]
+        return (min([march_deadline, *cutoffs]) - clock).total_seconds()
+
+    last_probe = None
+    uncertain = set()
+    while not stop_event.is_set():
+        visits = garrison.previous_targets(run, datetime.now(fortress.SHANGHAI), tag)
+        if not visits:
+            return
+        if len(visits) > 1 and visits[0] == last_probe:
+            visits = visits[1:] + visits[:1]
+        for key_tag, name in visits:
+            clock = datetime.now(fortress.SHANGHAI)
+            if stop_event.is_set() or time_left(clock) < garrison.PROBE_SECONDS:
+                return
+            if last_probe is None:
+                notify(f"[{tag}] 行军间隙，开始轮巡前站驻防")
+            last_probe = (key_tag, name)
+            mapped = fortress.garrison_settlement_for_target(run, key_tag, name)
+            old_due = fortress.garrison_key_time(run, key_tag, mapped) if mapped is not None else None
+            scout = garrison.GarrisonMap(target, ocr, stop_event, monotonic() + garrison.PROBE_SECONDS)
+            try:
+                expires = scout.read(name, key_tag)
+            except (fortress.PageNotVerified, fortress.AdbError, OSError) as error:
+                garrison.GarrisonMap(target, ocr, stop_event, monotonic() + fortress.RECOVERY_SECONDS).restore_world()
+                if last_probe not in uncertain:
+                    notify(f"[{key_tag}] {name} 驻防未确认，沿用上次时间 · {error}")
+                uncertain.add(last_probe)
+                continue
+            updated = garrison.record_countdown(run, key_tag, name, expires, datetime.now(fortress.SHANGHAI))
+            if updated is None:
+                if last_probe not in uncertain:
+                    notify(f"[{key_tag}] {name} 驻防时点无法与本轮钥匙唯一对应，沿用上次时间")
+                uncertain.add(last_probe)
+                continue
+            uncertain.discard(last_probe)
+            if updated:
                 save()
-                notify(f"[{key_tag}] {name} 驻防归零 / 钥匙时间 {expires:%H:%M:%S}")
-                corrected_return = expires - fortress.KEY_EXIT_PREPARATION - recovery
-                deadline = min(deadline, corrected_return)
-            else:
-                notify(f"[{key_tag}] {name} 驻防时点无法与本轮钥匙唯一对应，保留邮件时间")
+                if old_due is None:
+                    notify(f"[{key_tag}] {name} 驻防归零 / 钥匙时间 {expires:%H:%M:%S}")
+                else:
+                    notify(f"[{key_tag}] {name} 驻防倒计时已刷新，钥匙 {old_due:%H:%M:%S} → {expires:%H:%M:%S}")
+        if time_left(datetime.now(fortress.SHANGHAI)) < garrison.PROBE_SECONDS + garrison.SWEEP_PAUSE_SECONDS:
+            return
+        stop_event.wait(garrison.SWEEP_PAUSE_SECONDS)
 
 
 def _watch_station_marches(target, ocr, stop_event, run, station, occupied, checked_keys, save, notify):
@@ -898,7 +922,6 @@ def _watch_station_marches(target, ocr, stop_event, run, station, occupied, chec
     if not (run.get("check_garrison") and run.get("take_keys", True) and "集结" in tabs):
         return read_march_arrivals(target, ocr, stop_event, station, None, decide=decide, **rally_options)
 
-    attempted = set()
     last_observed = now
 
     def observe(confirmed, tab):
@@ -917,7 +940,7 @@ def _watch_station_marches(target, ocr, stop_event, run, station, occupied, chec
         if (datetime.now(fortress.SHANGHAI) - last_observed
                 <= timedelta(seconds=2 * fortress.RECOVERY_SECONDS) and live_at(last_observed, "集结")):
             _check_prior_garrisons(target, ocr, stop_event, run, tag, arrivals, rally_departures.values(),
-                                   attempted, save, notify)
+                                   save, notify)
             decision = _key_during_march(run, station, arrivals, checked_keys, save, notify,
                                          uncertainty=fortress.MARCH_TIME_TOLERANCE)
             if decision:

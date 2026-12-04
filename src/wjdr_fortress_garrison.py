@@ -20,6 +20,7 @@ MAP_POINTS = {
 }
 PROBE_SECONDS = 18
 WATCH_SECONDS = 30
+SWEEP_PAUSE_SECONDS = 2
 FIELD_BOXES = ((178, 550, 273, 617), (426, 550, 523, 617))
 FIELD_DIGITS = ((189, 567, 257, 601), (442, 567, 515, 601))
 MAP_BAR = (90, 920, 470, 1035)
@@ -65,7 +66,9 @@ def _control_seconds(text):
 
 def _owner_matches(image, lines, ocr, y, tag):
     owner_box = (160, y + 12, 510, y + 56)
-    if any(text.startswith(f"[{tag}]") for text in fortress._text_in(lines, owner_box)):
+    boundary = r"(?:\]|[\u3400-\u9fff])" if re.fullmatch(r"[A-Za-z0-9-]+", tag) else r"\]"
+    pattern = rf"^\[{re.escape(tag)}{boundary}"
+    if any(re.match(pattern, text) for text in fortress._text_in(lines, owner_box)):
         return True
     opening = fortress._fortress_ui_template("garrison_owner_open")
     closing = fortress._fortress_ui_template("garrison_owner_close")
@@ -76,7 +79,7 @@ def _owner_matches(image, lines, ocr, y, tag):
         return False
     x, top = left
     local = fortress.embedded_text(ocr, image.crop((x - 3, top - 3, x + 93, top + opening.shape[0] + 5)))
-    if local and re.match(rf"^\[{re.escape(tag)}(?:\]|[\u3400-\u9fff])", fortress.compact(local)):
+    if local and re.match(pattern, fortress.compact(local)):
         return True
     search = (x + 5 * len(tag), top - 3, x + 11 * len(tag) + closing.shape[1], top + closing.shape[0] + 3)
     right = fortress._match_fortress_ui_template(image, search, closing)
@@ -86,8 +89,8 @@ def _owner_matches(image, lines, ocr, y, tag):
     # closing bracket as an l or I next to a Chinese player name.
     box = (x - 3, top - 3, right[0] + closing.shape[1] + 2, top + opening.shape[0] + 5)
     words = _local_words(image, ocr, box, "en-US")
-    pattern = rf"[\[(]{re.escape(tag)}[\])lI|]"
-    return any(re.fullmatch(pattern, text) for text in words)
+    bracketed = rf"[\[(]{re.escape(tag)}[\])lI|]"
+    return any(re.fullmatch(bracketed, text) for text in words)
 
 
 def control_seconds(image, lines, ocr, name, tag):
@@ -155,46 +158,60 @@ def previous_targets(run, now, current):
         tag = station["alliance"]
         if tag == current:
             continue
-        pending = fortress.pending_key_settlements(run, tag)
-        eligible = [fortress.key_return_by(run, tag, due) for due in pending
-                    if fortress.key_return_by(run, tag, due) > now]
+        eligible = {due: cutoff for due in fortress.pending_key_settlements(run, tag)
+                    if (cutoff := fortress.key_return_by(run, tag, due)) > now}
         if not eligible:
             continue
-        checked = {entry["target"] for entry in run.get("garrison_keys", {}).get(tag, {}).values()}
         received = run.get("key_mail", {}).get(tag, {})
+        missed = run.get("missed_victories", {}).get(tag, {})
         for entry in fortress.resolved_station(run, station)["targets"]:
             name = f"{entry['kind']}{entry['number']}"
-            if (name not in MAP_POINTS or name in checked
-                    or received.get(name, {}).get("state") == "claimed"):
+            if name not in MAP_POINTS or name in received or name in missed:
+                continue
+            mapped = fortress.garrison_settlement_for_target(run, tag, name)
+            if mapped is not None:
+                if mapped in eligible:
+                    visits.append((eligible[mapped], False, tag, name))
                 continue
             forecasts = [fortress.parse_stamp(row["arrival"]) + fortress.KEY_MAIL_DELAY
                          for row in run.get("march_timing_history", {}).get(tag, []) if row["target"] == name]
-            ranked = [due for due in eligible if any(
+            ranked = [cutoff for due, cutoff in eligible.items() if any(
                 abs(due - forecast) <= 2 * fortress.MARCH_TIME_TOLERANCE for forecast in forecasts)]
-            visits.append((min(ranked or eligible), not bool(ranked), tag, name))
+            visits.append((min(ranked or eligible.values()), not bool(ranked), tag, name))
     return [(tag, name) for _, _, tag, name in sorted(visits)]
 
 
-def record_countdown(run, tag, name, expires, now):
+def record_countdown(run, tag, name, expires, now) -> bool | None:
+    """Return True for a changed key time, False for a stable read, None if unpaired."""
+    tolerance = fortress.MARCH_TIME_TOLERANCE
+    if not now - tolerance <= expires <= now + fortress.KEY_MAIL_DELAY + tolerance:
+        return None
+    if name in run.get("key_mail", {}).get(tag, {}):
+        return None
     existing = run.get("garrison_keys", {}).get(tag, {})
-    if any(entry["target"] == name for entry in existing.values()):
-        return False
-    projected = [due for due in fortress.pending_key_settlements(run, tag)
-                 if fortress.format_stamp(due) not in existing and abs(expires - due) <= fortress.KEY_MARCH_GAP]
-    if expires < now - fortress.MARCH_TIME_TOLERANCE or not projected:
-        return False
-    forecasts = [fortress.parse_stamp(row["arrival"]) + fortress.KEY_MAIL_DELAY
-                 for row in run.get("march_timing_history", {}).get(tag, []) if row["target"] == name]
-    supported = [due for due in projected if any(
-        abs(due - estimate) <= 2 * fortress.MARCH_TIME_TOLERANCE for estimate in forecasts)]
-    if len(supported) == 1:
-        settle = supported[0]
-    else:
-        ordered = sorted(projected, key=lambda due: abs(expires - due))
-        if (len(ordered) > 1 and abs(expires - ordered[1]) - abs(expires - ordered[0])
-                <= 2 * fortress.MARCH_TIME_TOLERANCE):
+    pending = fortress.pending_key_settlements(run, tag)
+    mapped = fortress.garrison_settlement_for_target(run, tag, name)
+    if mapped is not None:
+        if mapped not in pending:
+            return None
+        prior = fortress.garrison_key_time(run, tag, mapped)
+        if expires == prior or (expires > now and abs(expires - prior) <= tolerance):
             return False
-        settle = ordered[0]
+        settle = mapped
+    else:
+        unpaired = [due for due in pending if fortress.format_stamp(due) not in existing]
+        forecasts = [fortress.parse_stamp(row["arrival"]) + fortress.KEY_MAIL_DELAY
+                     for row in run.get("march_timing_history", {}).get(tag, []) if row["target"] == name]
+        supported = [due for due in unpaired if any(abs(due - estimate) <= 2 * tolerance for estimate in forecasts)]
+        if len(supported) == 1:
+            settle = supported[0]
+        else:
+            ordered = sorted((due for due in unpaired if abs(expires - due) <= fortress.KEY_MARCH_GAP),
+                             key=lambda due: abs(expires - due))
+            if not ordered or (len(ordered) > 1
+                               and abs(expires - ordered[1]) - abs(expires - ordered[0]) <= 2 * tolerance):
+                return None
+            settle = ordered[0]
     run.setdefault("garrison_keys", {}).setdefault(tag, {})[fortress.format_stamp(settle)] = {
         "target": name, "due": fortress.format_stamp(expires),
     }
