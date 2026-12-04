@@ -1601,6 +1601,8 @@ def prepare_alliance_route(target, ocr, stop_event, tag: str, *, leave_current: 
                            exit_cutoff=None) -> bool:
     """Open the verified unaffiliated page, or confirm the account is already in this station."""
     def state(image, lines):
+        if is_alliance_relocation_prompt(lines):
+            return ("relocation", None)
         if is_member_announcement(lines):
             return ("announcement", None)
         if is_unaffiliated_in_frame(image, lines, ocr):
@@ -1637,6 +1639,13 @@ def prepare_alliance_route(target, ocr, stop_event, tag: str, *, leave_current: 
         frame, (mode, current) = _wait_alliance_page(
             target, ocr, stop_event, lambda image, lines: state(image, lines) if not is_game_root(lines) else None,
             "联盟入口未确认")
+    if mode == "relocation":
+        tap_verified_transition(target, stop_event, frame, (622, 148))
+        frame, (mode, current) = _wait_alliance_page(
+            target, ocr, stop_event,
+            lambda image, lines: visible if (visible := state(image, lines))
+            and visible[0] in {"member", "announcement", "management", "available"} else None,
+            "关闭迁城提示后未确认联盟入口")
     if mode == "announcement":
         tap(frame, (622, 285))
         frame, current = _wait_alliance_page(
