@@ -613,7 +613,7 @@ class FortressUI:
         preview = None
         if run and jobs and (not busy or self._fortress_preview):
             finished = (run["index"] >= len(run["route"]) and not run.get("deferred_victory")
-                        and not fortress.key_windows(run))
+                        and flow._next_key(run, start_return=True) is None)
             for job in jobs:
                 date = fortress.format_stamp(datetime.fromtimestamp(job["run_at"], fortress.SHANGHAI))
                 if not ((finished and date > run["round_start"])
