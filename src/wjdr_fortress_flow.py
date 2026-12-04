@@ -708,7 +708,10 @@ def remaining_victory_watch(watch, receipt_time):
     if watch is None or not watch.planned_arrivals:
         return None
     remaining = list(watch.planned_arrivals)
-    remaining.remove(min(remaining, key=lambda arrival: abs(arrival - receipt_time)))
+    matched = min(remaining, key=lambda arrival: abs(arrival - receipt_time))
+    if matched - receipt_time > timedelta(seconds=fortress.RECOVERY_SECONDS) + fortress.MARCH_TIME_TOLERANCE:
+        return watch
+    remaining.remove(matched)
     return VictoryWatch(watch.until, watch.arrival_windows, tuple(remaining)) if remaining else None
 
 
@@ -822,10 +825,13 @@ def claim_victory(target, ocr, stop_event, run, tag, save, *, opened=None, expec
         _, opened = verified
     key = fortress.format_stamp(opened.stamp)
     repeat = (verified is not None and opened.title in fortress.FORTRESS_MAIL and not opened.claimed
-              and pending_id is None and key in mails)
+              and pending_id is None and any(fortress.victory_stamp(entry) == opened.stamp for entry in mails))
     if repeat:
-        copies = sum(fortress.victory_stamp(entry) == opened.stamp for entry in mails)
-        key = f"{key}#{copies + 1}"
+        base = key
+        copy = 2
+        while f"{base}#{copy}" in mails:
+            copy += 1
+        key = f"{base}#{copy}"
     if pending == opened.stamp:
         key = pending_id
     if (not since <= opened.stamp <= datetime.now(fortress.SHANGHAI)
@@ -837,10 +843,20 @@ def claim_victory(target, ocr, stop_event, run, tag, save, *, opened=None, expec
     if pending is not None and not opened.claimed:
         raise fortress.MailClaimUnconfirmed("当前邮件已发出领取操作，等待游戏结果")
 
+    titles = run.setdefault("mail_titles", {}).setdefault(tag, {})
+    participation = next((entry for entry, state in mails.items()
+                          if state == "claimed" and entry != key and fortress.victory_stamp(entry) == opened.stamp
+                          and "参与奖励" in titles.get(entry, "")), None)
+
     def record(mail, status):
         if (mail.stamp, mail.title) != (opened.stamp, opened.title):
             raise ValueError("当前邮件已变化")
         fortress.record_mail(run, tag, mail.stamp, status, datetime.now(fortress.SHANGHAI), receipt=key)
+        titles[key] = mail.title
+        if status == "claimed" and mail.title in fortress.FORTRESS_MAIL and participation is not None:
+            run.setdefault("supplemental_mails", {}).setdefault(tag, {})[participation] = {
+                "title": titles.pop(participation), "state": mails.pop(participation),
+            }
         save()
 
     return fortress.collect_reward(target, ocr, stop_event, record, claim=True, verified=verified, on_claimed=None)
