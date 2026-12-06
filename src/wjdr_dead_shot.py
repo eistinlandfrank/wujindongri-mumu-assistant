@@ -257,13 +257,6 @@ class DeadShotVision:
             return visual
         return self.ocr_balance(image)
 
-    def recovery_ocr_balance(self, image):
-        try:
-            return self.ocr_balance(image)
-        except Exception as exc:
-            recognition_trace("OCR", "正中靶心/券数复核", hit=False, error=type(exc).__name__)
-            return None
-
     def ocr_balance(self, image):
         model = _local_chinese_line()
         if model is None:
@@ -405,7 +398,7 @@ class Journal:
 
 
 class DeadShotRun:
-    def __init__(self, read, tap, journal, stop, report, progress, *, estimate_balance=None, recovery_read=None):
+    def __init__(self, read, tap, journal, stop, report, progress, *, estimate_balance=None):
         self.read = read
         self.tap = tap
         self.journal = journal
@@ -413,19 +406,17 @@ class DeadShotRun:
         self.report = report
         self.progress = progress
         self.estimate_balance = estimate_balance
-        self.recovery_read = recovery_read
 
     def check_stop(self):
         if self.stop.is_set():
             raise InterruptedError()
 
-    def observe(self, accepts, message, *, timeout=6, earliest=0, read=None):
-        read = read or self.read
+    def observe(self, accepts, message, *, timeout=6, earliest=0):
         deadline = time.monotonic() + timeout
         previous = None
         while time.monotonic() < deadline:
             self.check_stop()
-            view = read()
+            view = self.read()
             if time.monotonic() >= earliest and accepts(view):
                 if previous is not None and view.same_layout(previous):
                     stable = view if view.tickets == previous.tickets else replace(view, tickets=None)
@@ -448,9 +439,13 @@ class DeadShotRun:
                         requested_mode=action.cost if action.kind in ("mode", "start") else None,
                         cell=action.cell + 1 if action.cell is not None else None, point=point)
 
-        def reserve():
+        def reserve(fresh=None):
             nonlocal phase
-            self.journal.write(action)
+            recorded = action
+            if (action.kind == "start" and fresh is not None and fresh.tickets is not None
+                    and fresh.tickets != action.tickets):
+                recorded = replace(action, tickets=None)
+            self.journal.write(recorded)
             phase = "向模拟器发送"
             operation_trace(label, phase="已记录待核对操作")
 
@@ -475,64 +470,32 @@ class DeadShotRun:
     def reconcile(self, view):
         pending = self.journal.read()
         if pending is None:
-            return view, 0
+            return view
         operation_trace("核对上次操作", phase="查验当前画面", action=ACTION_LABELS[pending.kind],
                         previous_tickets=pending.tickets, tickets=view.tickets, page=view.page.value, mode=view.mode)
 
-        if (pending.kind == "start" and pending.tickets is not None and self.recovery_read is not None
-                and view.page is Page.HOME and view.tickets is None):
-            delay = self.journal.acknowledgement_wait()
-            operation_trace("核对上次操作", phase="复核券数字形", previous_tickets=pending.tickets)
-            try:
-                view = self.observe(lambda current: self.known(current) and (current.page is not Page.HOME
-                                    or (current.mode in MULTIPLIERS and current.tickets is not None)),
-                                    f"上次开局前有 {pending.tickets} 张券，仍未读到一致的当前券数。请确认游戏里的待续局或结算。",
-                                    timeout=delay + ACTION_TIMEOUT, earliest=time.monotonic() + delay,
-                                    read=self.recovery_read)
-            except RuntimeError as exc:
-                operation_trace("核对上次操作", phase="券数复核未完成", reason=str(exc))
-                raise
-            operation_trace("核对上次操作", phase="券数复核结束", previous_tickets=pending.tickets,
-                            tickets=view.tickets, page=view.page.value, mode=view.mode)
-
-        def recoverable_home(current):
-            return (current.page is Page.HOME and current.mode in MULTIPLIERS
-                    and (pending.kind == "mode" or (pending.kind == "start"
-                        and pending.tickets is not None and current.tickets == pending.tickets)))
-
-        # A stopped worker may have left the tap in flight. Use its original
-        # acknowledgement window before treating an unchanged home as stale.
-        if recoverable_home(view) and not pending.receipt(view):
-            delay = self.journal.acknowledgement_wait()
-            if delay:
-                view = self.observe(self.known, "还在等待上次操作回执，请确认游戏仍在活动页。",
+        recovering_entry = pending.kind in ("start", "mode")
+        if view.page is Page.HOME and not (pending.kind == "mode" and pending.receipt(view)):
+            # An explicit restart can start a new round once the old input's
+            # acknowledgement window has elapsed and the game is ready again.
+            delay = self.journal.acknowledgement_wait() if recovering_entry else 0
+            if delay or view.mode not in MULTIPLIERS:
+                view = self.observe(lambda current: self.known(current) and (
+                    current.page is not Page.HOME or current.mode in MULTIPLIERS),
+                                    "请打开可开局首页或待续盘面后再启动。",
                                     timeout=delay + ACTION_TIMEOUT, earliest=time.monotonic() + delay)
 
-        paid_start = (pending.kind == "start" and pending.tickets is not None
-                      and view.tickets == pending.tickets - pending.cost)
-        settled = view.page is Page.HOME and (paid_start or pending.kind in ("resume", "shot", "skip", "exit"))
-        if settled:
+        if view.page is Page.HOME and view.mode in MULTIPLIERS:
             self.journal.write(None)
-            self.report("上次已回到活动首页，原局计入本次第 1 轮。")
-            return view, 1
+            self.report("已确认可开局首页并清空本账号的旧操作记录。")
+            return view
 
-        entered = pending.kind == "start" and (
-            view.playable or view.page in (Page.SKIP, Page.RESULT) or (
-                view.page is Page.RESUME and (paid_start or None in (pending.tickets, view.tickets))))
-        resumed_after_mode = pending.kind == "mode" and (
+        entered = recovering_entry and (
             view.playable or view.page in (Page.RESUME, Page.SKIP, Page.RESULT))
-        if pending.receipt(view) or entered or resumed_after_mode:
+        if pending.receipt(view) or entered:
             self.journal.write(None)
             self.report("已从当前画面核对上次操作。")
-            return view, 0
-
-        if recoverable_home(view):
-            self.journal.write(None)
-            if pending.kind == "mode":
-                self.report("已确认当前倍率，清除上次切换倍率的待核对记录。")
-            else:
-                self.report(f"活动首页仍有 {view.tickets} 张券，已清除上次开局的待核对记录。")
-            return view, 0
+            return view
 
         detail = f"上次{ACTION_LABELS[pending.kind]}回执仍待核对。"
         if pending.tickets is not None and view.tickets is not None:
@@ -567,13 +530,11 @@ class DeadShotRun:
             raise ValueError("请选择 ×1 或 ×5。")
         view = self.observe(self.known,
                             "未识别到「正中靶心」活动。请打开游戏中的活动页面。")
-        view, settled = self.reconcile(view)
-        if settled:
-            self.progress(settled, total)
+        view = self.reconcile(view)
         if view.page is not Page.HOME:
             self.report("当前待续局计入第 1 轮。")
         balance = view.tickets
-        rounds = range(settled + 1, total + 1) if total else count(settled + 1)
+        rounds = range(1, total + 1) if total else count(1)
         for completed in rounds:
             operation_trace("射击轮次", phase="开始处理", number=completed, total=total or None,
                             mode=cost, page=view.page.value)
@@ -654,17 +615,15 @@ def run_bound_dead_shot(adb, identity, total, stop, report, progress, *, cost=1)
         verify()
         if view.page in (Page.HOME, Page.RESUME) and point in (POINTS["start"], POINTS["mode"], POINTS["resume"]):
             fresh = read()
-            tickets_changed = (point == POINTS["start"] and fresh.tickets is not None
-                               and view.tickets is not None and fresh.tickets != view.tickets)
-            if not fresh.same_layout(view) or tickets_changed:
-                raise RuntimeError("输入前活动倍率或票数发生变化，已停止。")
+            if not fresh.same_layout(view):
+                raise RuntimeError("输入前活动页面或倍率发生变化，已停止。")
             if point == POINTS["start"] and fresh.tickets is not None and fresh.tickets < fresh.mode:
                 raise RuntimeError(f"开始前读到 {fresh.tickets} 张券，×{fresh.mode} 开局票数不足。")
             view = fresh
         if stop.is_set():
             raise InterruptedError()
         x, y = map_content_point(point, CANVAS, view.image)
-        reserve()
+        reserve(view)
         adb.shell(["input", "tap", str(x), str(y)], timeout=3)
 
     verify()
@@ -676,16 +635,9 @@ def run_bound_dead_shot(adb, identity, total, stop, report, progress, *, cost=1)
             viewport = content_viewport(view.image)
             return view.image.crop(viewport.box).convert("RGB").resize(CANVAS, Image.Resampling.BICUBIC)
 
-        def recovery_read():
-            view = read()
-            if view.page is Page.HOME and view.mode in MULTIPLIERS and view.tickets is None:
-                return replace(view, tickets=vision.recovery_ocr_balance(normalized(view)))
-            return view
-
         def estimate_balance(view):
             if stop.is_set():
                 return None
             return vision.balance(normalized(view))
 
-        DeadShotRun(read, tap, journal, stop, report, progress,
-                    estimate_balance=estimate_balance, recovery_read=recovery_read).run(total, cost)
+        DeadShotRun(read, tap, journal, stop, report, progress, estimate_balance=estimate_balance).run(total, cost)

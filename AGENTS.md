@@ -14,6 +14,7 @@
 - Require exact named 打野; otherwise promptly tell the user to save that formation in-game. Never select another team by default.
 - Keep only tight de-identified milestone evidence. Saved images never replace fresh runtime frames. Curated assets require focused positive/negative tests.
 - Prefer visual recognition of stable controls, icons, and number glyphs. Use OCR only for text or numbers that those recognizers cannot cover reliably. Confirm consequential inputs on fresh frames, and stop on ambiguous readings.
+- In Dead Shot, use the game screen to recover active or obsolete rounds. Ticket OCR may provide a reference estimate and never gates gameplay. On explicit restart at a verified ready home, clear that account's obsolete action record and start the requested round.
 - Normalize Android game-content coordinates; do not mix Windows DPI/window pixels into ADB taps.
 
 ## Test and release
