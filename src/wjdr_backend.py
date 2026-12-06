@@ -31,11 +31,11 @@ import numpy as np
 from PIL import Image, ImageChops, ImageStat
 
 from wjdr_mumu_ipc import IpcScreenshots
-from wjdr_recognition_debug import recognition_debug_enabled, recognition_trace
+from wjdr_recognition_debug import input_trace, recognition_debug_enabled, recognition_trace
 
 
 APP_NAME = "无尽冬日 MuMu 助手"
-APP_VERSION = "6.0.25"
+APP_VERSION = "6.0.26"
 GAME_PACKAGE = "com.gof.china"
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 CONFIG_DIR = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "WJDRMuMuAssistant"
@@ -3567,7 +3567,29 @@ class MuMuADB:
         return ["-s", self.device, *args]
 
     def shell(self, command: list[str], timeout: float = 20) -> str:
-        return str(self._run(self._device_args(["shell", *command]), timeout=timeout))
+        args = self._device_args(["shell", *command])
+        operation = self._shell_operation(command) if recognition_debug_enabled() else None
+        if operation is None:
+            return str(self._run(args, timeout=timeout))
+        with input_trace("ADB", timeout_s=timeout, **operation):
+            return str(self._run(args, timeout=timeout))
+
+    @staticmethod
+    def _shell_operation(command):
+        if len(command) >= 2 and command[0] == "input":
+            action = command[1]
+            if action == "text":
+                return {"action": action, "length": sum(map(len, command[2:]))}
+            if action in ("tap", "swipe", "keyevent", "keycombination", "motionevent"):
+                return {"action": action, "args": command[2:]}
+            return {"action": "input"}
+        if command and command[0] == "monkey" and GAME_PACKAGE in command:
+            return {"action": "启动游戏"}
+        if len(command) == 1 and command[0].startswith("input tap "):
+            points = re.findall(r"(?:^|;\s*)input tap (-?\d+) (-?\d+)(?=;|$)", command[0])
+            if points:
+                return {"action": "连续点击", "points": [tuple(map(int, point)) for point in points]}
+        return None
 
     def screen_size(self) -> tuple[int, int]:
         matches = re.findall(r"(\d+)x(\d+)", self.shell(["wm", "size"]))

@@ -1,4 +1,4 @@
-"""Opt-in recognition traces that follow a task's bound ADB device."""
+"""Opt-in operation and recognition traces for a task's bound ADB device."""
 
 from collections import Counter, deque
 from contextlib import contextmanager
@@ -21,9 +21,12 @@ class RecognitionDebug:
         self._skipped = Counter()
         self._used = 0
 
-    def add(self, device: str, message: str) -> None:
+    def add(self, device: str, message: str, *, operation: bool = False) -> None:
         now = int(time.monotonic())
         with self._lock:
+            if operation:
+                self._pending.append((device, message))
+                return
             if now != self._second:
                 self._second = now
                 self._seen.clear()
@@ -61,14 +64,40 @@ def recognition_debug_enabled() -> bool:
     return current is not None and current[0].enabled.is_set()
 
 
-def recognition_trace(kind: str, name: str, **details) -> None:
+def _trace(kind: str, name: str, details, *, operation: bool = False) -> None:
     current = _scope.get()
     if current is None or not current[0].enabled.is_set():
         return
     debug, device, task = current
     # JSON escapes OCR line breaks so every result is still one searchable log row.
     data = json.dumps(details, ensure_ascii=False, separators=(",", ":"), default=str)
-    debug.add(device, f"{kind} · {task} · {name} {data}")
+    debug.add(device, f"{kind} · {task} · {name} {data}", operation=operation)
+
+
+def recognition_trace(kind: str, name: str, **details) -> None:
+    _trace(kind, name, details)
+
+
+def operation_trace(name: str, **details) -> None:
+    _trace("操作", name, details, operation=True)
+
+
+@contextmanager
+def input_trace(name: str, **details):
+    if not recognition_debug_enabled():
+        yield
+        return
+    started = time.monotonic()
+    operation_trace(name, phase="发送输入", **details)
+    try:
+        yield
+    except Exception as exc:
+        operation_trace(name, phase="输入未确认", error=type(exc).__name__,
+                        elapsed_ms=round((time.monotonic() - started) * 1000), **details)
+        raise
+    else:
+        operation_trace(name, phase="输入通道已返回", elapsed_ms=round((time.monotonic() - started) * 1000),
+                        **details)
 
 
 def ocr_trace(name: str, texts, *, size, **details) -> None:

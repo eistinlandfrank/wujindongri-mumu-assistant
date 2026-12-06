@@ -16,7 +16,7 @@ from PIL import Image, ImageChops, ImageStat
 from wjdr_backend import CONFIG_DIR, GAME_PACKAGE, _atomic_json_write, content_viewport, map_content_point, resource_path
 from wjdr_fortress_ocr import _local_chinese_line
 from wjdr_mumu_ipc import RouteCapture
-from wjdr_recognition_debug import ocr_trace, recognition_debug_enabled, recognition_trace
+from wjdr_recognition_debug import ocr_trace, operation_trace, recognition_debug_enabled, recognition_trace
 
 
 CANVAS = (720, 1280)
@@ -427,9 +427,29 @@ class DeadShotRun:
         if self.journal.read() is not None:
             raise RuntimeError("上一次操作回执待核对。")
         point = TARGETS[action.cell] if action.kind == "shot" else POINTS[action.kind]
-        self.tap(view, point, lambda: self.journal.write(action))
-        next_view = self.observe(action.receipt, "游戏未确认上次操作，请核对当前画面后再启动。",
-                                 timeout=timeout, earliest=time.monotonic() + settle)
+        label = ACTION_LABELS[action.kind]
+        phase = "输入前检查"
+        operation_trace(label, phase=phase, page=view.page.value, mode=view.mode, tickets=view.tickets,
+                        requested_mode=action.cost if action.kind in ("mode", "start") else None,
+                        cell=action.cell + 1 if action.cell is not None else None, point=point)
+
+        def reserve():
+            nonlocal phase
+            self.journal.write(action)
+            phase = "向模拟器发送"
+            operation_trace(label, phase="已记录待核对操作")
+
+        try:
+            self.tap(view, point, reserve)
+            phase = "等待游戏画面确认"
+            operation_trace(label, phase=phase, timeout_s=timeout)
+            next_view = self.observe(action.receipt, "游戏未确认上次操作，请核对当前画面后再启动。",
+                                     timeout=timeout, earliest=time.monotonic() + settle)
+        except Exception as exc:
+            operation_trace(label, phase="已中止", at=phase, reason=str(exc) or type(exc).__name__)
+            raise
+        operation_trace(label, phase="游戏画面已确认", page=next_view.page.value, mode=next_view.mode,
+                        tickets=next_view.tickets, keys=next_view.tiles.count("key"))
         self.journal.write(None)
         return next_view
 
@@ -441,6 +461,8 @@ class DeadShotRun:
         pending = self.journal.read()
         if pending is None:
             return view, 0
+        operation_trace("核对上次操作", phase="查验当前画面", action=ACTION_LABELS[pending.kind],
+                        previous_tickets=pending.tickets, tickets=view.tickets, page=view.page.value, mode=view.mode)
 
         def recoverable_home(current):
             return (current.page is Page.HOME and current.mode in MULTIPLIERS
@@ -522,6 +544,8 @@ class DeadShotRun:
         balance = view.tickets
         rounds = range(settled + 1, total + 1) if total else count(settled + 1)
         for completed in rounds:
+            operation_trace("射击轮次", phase="开始处理", number=completed, total=total or None,
+                            mode=cost, page=view.page.value)
             if view.page in (Page.HOME, Page.RESUME):
                 resume = view.page is Page.RESUME
                 boards_remaining = total - completed + 1 if total else 1

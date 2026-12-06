@@ -10,13 +10,14 @@ import socket
 import subprocess
 import sys
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from multiprocessing.shared_memory import SharedMemory
 from pathlib import Path
 from threading import Lock
 from weakref import finalize
 
 from PIL import Image
+from wjdr_recognition_debug import input_trace
 
 WORKER_FLAG = "--wjdr-ipc-worker"
 MAX_PIXELS = 12_000_000
@@ -244,15 +245,17 @@ class _IpcCapture:
         self._cleanup()
 
     def touch_request(self, point=None):
-        try:
-            self._connection.settimeout(0.18)
-            request = b"P" if point is None else b"T" + json.dumps(point).encode("ascii") + b"\n"
-            self._connection.sendall(request)
-            reply = _receive(self._stream)
-            if reply is not None:
-                raise ValueError(str(reply))
-        except (OSError, EOFError, ValueError) as exc:
-            raise RuntimeError(f"MuMu IPC 触控结果未确认 · {exc}") from exc
+        trace = nullcontext() if point is None else input_trace("MuMu IPC", action="点击", point=point)
+        with trace:
+            try:
+                self._connection.settimeout(0.18)
+                request = b"P" if point is None else b"T" + json.dumps(point).encode("ascii") + b"\n"
+                self._connection.sendall(request)
+                reply = _receive(self._stream)
+                if reply is not None:
+                    raise ValueError(str(reply))
+            except (OSError, EOFError, ValueError) as exc:
+                raise RuntimeError(f"MuMu IPC 触控结果未确认 · {exc}") from exc
 
 
 class IpcScreenshots:

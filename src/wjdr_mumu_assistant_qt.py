@@ -43,7 +43,7 @@ if __name__ == "__main__" and sys.argv[1:2] == ["--wjdr-ocr-check"]:
 from PIL import Image, ImageChops
 from wjdr_daily_visuals import intel_coloured_candidates, intel_expert, intel_expert_maybe_visible, intel_station_expert, recommended_tech
 from wjdr_ui_components import runtime_log_matches
-from wjdr_recognition_debug import recognition_scope
+from wjdr_recognition_debug import operation_trace, recognition_scope
 from wjdr_daily_expedition import ExpeditionClaimLedger, run_expedition_claim
 from wjdr_daily_intel import IntelExpertLedger, match_hero_preview_any_level, match_hero_victory, match_selected_hero_battle
 from PySide6.QtCore import QObject, QPoint, QRect, Qt, QTimer, Signal, QDateTime, QTime
@@ -4326,7 +4326,11 @@ class MainWindow(FrontendLayout, ScoreboardUI, ScheduleUI, FortressUI, BearUI, Q
                     return
                 self.signals.running.emit(True, running_text)
                 with recognition_scope(self._recognition_debug, device, running_text):
-                    callback()
+                    operation_trace("任务", phase="开始执行")
+                    try:
+                        callback()
+                    finally:
+                        operation_trace("任务", phase="已退出任务流程", stop_requested=self.stop_event.is_set())
             except InterruptedError:
                 self.log("任务已取消；未重试或重放后续输入。")
             except Exception as exc:
