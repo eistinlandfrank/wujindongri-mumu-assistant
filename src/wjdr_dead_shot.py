@@ -228,7 +228,7 @@ class DeadShotVision:
             values.append(scores[0][1])
         return tuple(values)
 
-    def visual_balance(self, image, *, min_score=.83, min_gap=.08):
+    def visual_balance(self, image):
         glyphs = ticket_glyphs(image.crop(TICKET_BOX))
         if not glyphs:
             recognition_trace("识图", "正中靶心/票数字形", region=TICKET_BOX, reason="未分出有效数字", hit=False)
@@ -241,9 +241,10 @@ class DeadShotVision:
                 scores[digit] = max(scores.get(digit, 0), score)
             best, second = sorted(scores, key=scores.get, reverse=True)[:2]
             gap = scores[best] - scores[second]
-            hit = scores[best] >= min_score and gap >= min_gap
+            min_gap = .10 if scores[best] < .83 else .08
+            hit = scores[best] >= .80 and gap >= min_gap
             recognition_trace("识图", "正中靶心/票数字形", digit=best, score=round(scores[best], 4),
-                              min_score=min_score, alternate=second, gap=round(gap, 4), min_gap=min_gap, hit=hit,
+                              min_score=.80, alternate=second, gap=round(gap, 4), min_gap=min_gap, hit=hit,
                               region=TICKET_BOX)
             if not hit:
                 return None
@@ -256,12 +257,7 @@ class DeadShotVision:
             return visual
         return self.ocr_balance(image)
 
-    def recovery_balance(self, image):
-        # Outside the normal loop, an old paid action can use a stricter
-        # runner-up margin or optional OCR for an unsupported digit.
-        visual = self.visual_balance(image, min_score=.82, min_gap=.10)
-        if visual is not None:
-            return visual
+    def recovery_ocr_balance(self, image):
         try:
             return self.ocr_balance(image)
         except Exception as exc:
@@ -683,7 +679,7 @@ def run_bound_dead_shot(adb, identity, total, stop, report, progress, *, cost=1)
         def recovery_read():
             view = read()
             if view.page is Page.HOME and view.mode in MULTIPLIERS and view.tickets is None:
-                return replace(view, tickets=vision.recovery_balance(normalized(view)))
+                return replace(view, tickets=vision.recovery_ocr_balance(normalized(view)))
             return view
 
         def estimate_balance(view):
