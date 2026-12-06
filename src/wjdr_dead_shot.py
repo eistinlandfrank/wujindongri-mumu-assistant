@@ -228,7 +228,7 @@ class DeadShotVision:
             values.append(scores[0][1])
         return tuple(values)
 
-    def visual_balance(self, image):
+    def visual_balance(self, image, *, min_score=.83, min_gap=.08):
         glyphs = ticket_glyphs(image.crop(TICKET_BOX))
         if not glyphs:
             recognition_trace("识图", "正中靶心/票数字形", region=TICKET_BOX, reason="未分出有效数字", hit=False)
@@ -241,9 +241,9 @@ class DeadShotVision:
                 scores[digit] = max(scores.get(digit, 0), score)
             best, second = sorted(scores, key=scores.get, reverse=True)[:2]
             gap = scores[best] - scores[second]
-            hit = scores[best] >= .83 and gap >= .08
+            hit = scores[best] >= min_score and gap >= min_gap
             recognition_trace("识图", "正中靶心/票数字形", digit=best, score=round(scores[best], 4),
-                              min_score=.83, alternate=second, gap=round(gap, 4), min_gap=.08, hit=hit,
+                              min_score=min_score, alternate=second, gap=round(gap, 4), min_gap=min_gap, hit=hit,
                               region=TICKET_BOX)
             if not hit:
                 return None
@@ -394,7 +394,7 @@ class Journal:
 
 
 class DeadShotRun:
-    def __init__(self, read, tap, journal, stop, report, progress, *, estimate_balance=None):
+    def __init__(self, read, tap, journal, stop, report, progress, *, estimate_balance=None, recovery_read=None):
         self.read = read
         self.tap = tap
         self.journal = journal
@@ -402,20 +402,24 @@ class DeadShotRun:
         self.report = report
         self.progress = progress
         self.estimate_balance = estimate_balance
+        self.recovery_read = recovery_read
 
     def check_stop(self):
         if self.stop.is_set():
             raise InterruptedError()
 
-    def observe(self, accepts, message, *, timeout=6, earliest=0):
+    def observe(self, accepts, message, *, timeout=6, earliest=0, read=None):
+        read = read or self.read
         deadline = time.monotonic() + timeout
         previous = None
         while time.monotonic() < deadline:
             self.check_stop()
-            view = self.read()
+            view = read()
             if time.monotonic() >= earliest and accepts(view):
                 if previous is not None and view.same_layout(previous):
-                    return view if view.tickets == previous.tickets else replace(view, tickets=None)
+                    stable = view if view.tickets == previous.tickets else replace(view, tickets=None)
+                    if accepts(stable):
+                        return stable
                 previous = view
                 continue
             previous = None
@@ -463,6 +467,22 @@ class DeadShotRun:
             return view, 0
         operation_trace("核对上次操作", phase="查验当前画面", action=ACTION_LABELS[pending.kind],
                         previous_tickets=pending.tickets, tickets=view.tickets, page=view.page.value, mode=view.mode)
+
+        if (pending.kind == "start" and pending.tickets is not None and self.recovery_read is not None
+                and view.page is Page.HOME and view.tickets is None):
+            delay = self.journal.acknowledgement_wait()
+            operation_trace("核对上次操作", phase="复核券数字形", previous_tickets=pending.tickets)
+            try:
+                view = self.observe(lambda current: self.known(current) and (current.page is not Page.HOME
+                                    or (current.mode in MULTIPLIERS and current.tickets is not None)),
+                                    f"上次开局前有 {pending.tickets} 张券，仍未读到一致的当前券数。请确认游戏里的待续局或结算。",
+                                    timeout=delay + ACTION_TIMEOUT, earliest=time.monotonic() + delay,
+                                    read=self.recovery_read)
+            except RuntimeError as exc:
+                operation_trace("核对上次操作", phase="券数复核未完成", reason=str(exc))
+                raise
+            operation_trace("核对上次操作", phase="券数复核结束", previous_tickets=pending.tickets,
+                            tickets=view.tickets, page=view.page.value, mode=view.mode)
 
         def recoverable_home(current):
             return (current.page is Page.HOME and current.mode in MULTIPLIERS
@@ -641,11 +661,22 @@ def run_bound_dead_shot(adb, identity, total, stop, report, progress, *, cost=1)
         def read():
             return vision.read(capture.screenshot(timeout=3))
 
+        def normalized(view):
+            viewport = content_viewport(view.image)
+            return view.image.crop(viewport.box).convert("RGB").resize(CANVAS, Image.Resampling.BICUBIC)
+
+        def recovery_read():
+            view = read()
+            if view.page is Page.HOME and view.mode in MULTIPLIERS and view.tickets is None:
+                # A slightly softer glyph score is only useful here when the
+                # next-best digit stays well separated and both frames agree.
+                return replace(view, tickets=vision.visual_balance(normalized(view), min_score=.82, min_gap=.10))
+            return view
+
         def estimate_balance(view):
             if stop.is_set():
                 return None
-            viewport = content_viewport(view.image)
-            image = view.image.crop(viewport.box).convert("RGB").resize(CANVAS, Image.Resampling.BICUBIC)
-            return vision.balance(image)
+            return vision.balance(normalized(view))
 
-        DeadShotRun(read, tap, journal, stop, report, progress, estimate_balance=estimate_balance).run(total, cost)
+        DeadShotRun(read, tap, journal, stop, report, progress,
+                    estimate_balance=estimate_balance, recovery_read=recovery_read).run(total, cost)

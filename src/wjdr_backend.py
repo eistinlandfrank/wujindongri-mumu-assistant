@@ -35,7 +35,7 @@ from wjdr_recognition_debug import input_trace, recognition_debug_enabled, recog
 
 
 APP_NAME = "无尽冬日 MuMu 助手"
-APP_VERSION = "6.0.26"
+APP_VERSION = "6.0.27"
 GAME_PACKAGE = "com.gof.china"
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 CONFIG_DIR = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "WJDRMuMuAssistant"
