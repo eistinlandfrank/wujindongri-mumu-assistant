@@ -12,6 +12,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 from PIL import Image
+from wjdr_recognition_debug import recognition_trace
 
 _REFERENCE = (1035, 1841)
 
@@ -41,10 +42,16 @@ def _find(image: Image.Image, name: str, region: tuple[float, float, float, floa
     result = cv2.matchTemplate(source, template, cv2.TM_CCOEFF_NORMED)
     _, score, _, pos = cv2.minMaxLoc(result)
     if score < minimum:
+        recognition_trace("识图", name, score=round(score, 4), min_score=minimum,
+                          region=(left, top, right, bottom), hit=False)
         return None, float(score)
     x, y = pos
     patch = source[y:y + size[1], x:x + size[0]]
-    if np.mean(np.abs(patch.astype(np.float32) - template.astype(np.float32))) > max_difference:
+    error = float(np.mean(np.abs(patch.astype(np.float32) - template.astype(np.float32))))
+    hit = not error > max_difference
+    recognition_trace("识图", name, score=round(score, 4), min_score=minimum, difference=round(error, 4),
+                      max_difference=max_difference, region=(left, top, right, bottom), hit=hit)
+    if not hit:
         return None, float(score)
     return (left + x + size[0] // 2, top + y + size[1] // 2), float(score)
 

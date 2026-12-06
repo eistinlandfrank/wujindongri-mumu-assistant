@@ -39,6 +39,7 @@ from wjdr_backend import (
 from wjdr_ui_appearance import APPEARANCE_MODES, THEMES, ApplicationAppearance
 from wjdr_banquet_ui import BanquetUI
 from wjdr_dead_shot_ui import DeadShotUI
+from wjdr_recognition_debug import RecognitionDebug
 from wjdr_stable_update_ui import StableUpdateCard
 from wjdr_ui_components import (
     Card,
@@ -823,8 +824,27 @@ class FrontendLayout(BanquetUI, DeadShotUI):
         clear = QPushButton("清空显示")
         clear.setObjectName("softButton")
         clear.clicked.connect(lambda: self.log_edit.clear())
+        self._recognition_debug = RecognitionDebug()
+        self.recognition_debug_check = QCheckBox("详细识图 / OCR")
+        self.recognition_debug_check.setToolTip("仅本窗口。开启后记录游戏画面中识别出的文字，分享日志前请检查内容。")
+        debug_timer = QTimer(page)
+        debug_timer.setInterval(250)
+        debug_timer.timeout.connect(self._flush_recognition_debug)
+
+        def toggle_debug(enabled: bool) -> None:
+            if enabled:
+                self._recognition_debug.enabled.set()
+                self.log_level_filter.setCurrentIndex(self.log_level_filter.findData("DEBUG"))
+                debug_timer.start()
+            else:
+                self._recognition_debug.enabled.clear()
+                debug_timer.stop()
+                self._flush_recognition_debug()
+
+        self.recognition_debug_check.toggled.connect(toggle_debug)
         header.addWidget(title)
         header.addStretch()
+        header.addWidget(self.recognition_debug_check)
         header.addWidget(open_folder)
         header.addWidget(clear)
         layout.addLayout(header)
@@ -860,6 +880,10 @@ class FrontendLayout(BanquetUI, DeadShotUI):
         self.log_edit.document().setMaximumBlockCount(2000)
         layout.addWidget(self.log_edit, 1)
         return page
+
+    def _flush_recognition_debug(self) -> None:
+        for device, message in self._recognition_debug.drain():
+            self._log_for_device(device, message, level="DEBUG")
 
     def _build_about_page(self) -> QWidget:
         page = QScrollArea()

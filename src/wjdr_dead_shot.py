@@ -1,6 +1,6 @@
 """Recognize and play 正中靶心 on a device leased by the caller."""
 
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from enum import Enum
 from hashlib import sha256
 import json
@@ -15,6 +15,7 @@ from PIL import Image, ImageChops, ImageStat
 from wjdr_backend import CONFIG_DIR, GAME_PACKAGE, _atomic_json_write, content_viewport, map_content_point, resource_path
 from wjdr_fortress_ocr import _local_chinese_line
 from wjdr_mumu_ipc import RouteCapture
+from wjdr_recognition_debug import ocr_trace, recognition_debug_enabled, recognition_trace
 
 
 CANVAS = (720, 1280)
@@ -45,6 +46,9 @@ POINTS = {"start": (359, 1131), "mode": (583, 1135), "resume": (356, 1130),
 TICKET_BOX = (568, 274, 638, 304)
 GLYPH_SIZE = (16, 24)
 MULTIPLIERS = (1, 5)
+ACTION_TIMEOUT = 6
+ACTION_LABELS = {"start": "开局", "mode": "切换倍率", "resume": "继续射击",
+                 "shot": "射击靶子", "skip": "跳过动画", "exit": "退出奖励页"}
 
 
 class Page(Enum):
@@ -67,6 +71,9 @@ class Reading:
     @property
     def playable(self) -> bool:
         return self.page is Page.BOARD and len(self.tiles) == len(TARGETS)
+
+    def same_layout(self, other):
+        return (self.page, self.mode, self.tiles) == (other.page, other.mode, other.tiles)
 
 
 def difference(first, second):
@@ -122,20 +129,32 @@ class DeadShotVision:
                                                digit * width:(digit + 1) * width]).any())
 
     def matches(self, image, name, threshold):
-        return difference(image.crop(BOXES[name]), self.samples[name]) < threshold
+        error = difference(image.crop(BOXES[name]), self.samples[name])
+        hit = error < threshold
+        recognition_trace("识图", f"正中靶心/{name}", difference=round(error, 4),
+                          max_difference=threshold, hit=hit, region=BOXES[name], canvas=CANVAS)
+        return hit
 
     def entrance_anchor(self, image, name, correlation, error):
         """Allow a small local offset for scaled Android content."""
         left, top, right, bottom = BOXES[name]
         sample = self.samples[name]
-        region = image.crop((left - 16, top - 12, right + 16, bottom + 12))
+        box = left - 16, top - 12, right + 16, bottom + 12
+        region = image.crop(box)
         pixels = np.asarray(region)
+        debugging = recognition_debug_enabled()
         for scale in (1, .96, 1.04):
             size = (round(sample.width * scale), round(sample.height * scale))
             probe = sample if scale == 1 else sample.resize(size, Image.Resampling.BICUBIC)
             scores = cv2.matchTemplate(pixels, np.asarray(probe), cv2.TM_CCOEFF_NORMED)
             _, score, _, (x, y) = cv2.minMaxLoc(scores)
-            if score >= correlation and difference(region.crop((x, y, x + size[0], y + size[1])), probe) < error:
+            actual_error = difference(region.crop((x, y, x + size[0], y + size[1])), probe) if score >= correlation else None
+            hit = actual_error is not None and actual_error < error
+            if debugging:
+                recognition_trace("识图", f"正中靶心/{name}", score=round(score, 4), min_score=correlation,
+                                  difference=round(actual_error, 4) if actual_error is not None else None,
+                                  max_difference=error, scale=scale, region=box, hit=hit, canvas=CANVAS)
+            if hit:
                 return True
         return False
 
@@ -147,18 +166,29 @@ class DeadShotVision:
 
     def caption(self, image, name):
         sample = self.captions[name]
-        return sample.sum() > 75 and white_mask(image.crop(BOXES[name]))[sample].mean() > .76
+        pixels = int(sample.sum())
+        overlap = float(white_mask(image.crop(BOXES[name]))[sample].mean()) if pixels > 75 else None
+        hit = overlap is not None and overlap > .76
+        recognition_trace("识图", f"正中靶心/{name} 字幕", overlap=round(overlap, 4) if overlap is not None else None,
+                          min_overlap=.76, template_pixels=pixels, min_template_pixels=75, hit=hit,
+                          region=BOXES[name], canvas=CANVAS)
+        return hit
 
     def aligned_caption(self, image, name, template, *, scales=(1,), minimum_score=.82):
         left, top, right, bottom = BOXES[name]
-        visible = white_mask(image.crop((left - 6, top - 6, right + 6, bottom + 6)), 120, 44)
+        box = left - 6, top - 6, right + 6, bottom + 6
+        visible = white_mask(image.crop(box), 120, 44)
         pixels = visible.astype(np.uint8) * 255
         height, width = template.shape
         for scale in scales:
             size = (round(width * scale), round(height * scale))
             probe = template if scale == 1 else cv2.resize(template, size, interpolation=cv2.INTER_NEAREST_EXACT)
             scores = cv2.matchTemplate(pixels, probe, cv2.TM_CCOEFF_NORMED)
-            if scores.max() >= minimum_score:
+            score = float(scores.max())
+            hit = score >= minimum_score
+            recognition_trace("识图", f"正中靶心/{name} 对齐", score=round(score, 4), min_score=minimum_score,
+                              scale=scale, region=box, hit=hit, canvas=CANVAS)
+            if hit:
                 return True
         return False
 
@@ -170,7 +200,13 @@ class DeadShotVision:
         expected = self.captions["result"]
         visible = white_mask(image.crop(BOXES["result"]), 120, 44)
         matching = (expected & visible).sum()
-        if matching > .78 * expected.sum() and matching > .52 * visible.sum():
+        expected_pixels, visible_pixels = expected.sum(), visible.sum()
+        hit = bool(matching > .78 * expected_pixels and matching > .52 * visible_pixels)
+        recognition_trace("识图", "正中靶心/result 字幕交集", matching=int(matching),
+                          expected_overlap=round(float(matching / expected_pixels), 4) if expected_pixels else None,
+                          visible_overlap=round(float(matching / visible_pixels), 4) if visible_pixels else None,
+                          min_expected_overlap=.78, min_visible_overlap=.52, hit=hit, region=BOXES["result"])
+        if hit:
             return True
         return self.aligned_caption(image, "result_scaled", self.scaled_result)
 
@@ -182,7 +218,11 @@ class DeadShotVision:
                 values.append("closed")
                 continue
             scores = sorted((difference(tile, self.samples[label]), label) for label in TILE_LABELS[1:])
-            if scores[0][0] >= 12.5 or scores[1][0] - scores[0][0] <= 4:
+            gap = scores[1][0] - scores[0][0]
+            if scores[0][0] >= 12.5 or gap <= 4:
+                recognition_trace("识图", "正中靶心/靶格", cell=cell, candidate=scores[0][1],
+                                  difference=round(scores[0][0], 4), max_difference=12.5,
+                                  gap=round(gap, 4), min_gap=4, hit=False, region=tile_box(cell))
                 return ()
             values.append(scores[0][1])
         return tuple(values)
@@ -190,6 +230,7 @@ class DeadShotVision:
     def visual_balance(self, image):
         glyphs = ticket_glyphs(image.crop(TICKET_BOX))
         if not glyphs:
+            recognition_trace("识图", "正中靶心/票数字形", region=TICKET_BOX, reason="未分出有效数字", hit=False)
             return None
         result = []
         for glyph in glyphs:
@@ -198,7 +239,12 @@ class DeadShotVision:
                 score = float(np.minimum(glyph, template).sum() / np.maximum(glyph, template).sum())
                 scores[digit] = max(scores.get(digit, 0), score)
             best, second = sorted(scores, key=scores.get, reverse=True)[:2]
-            if scores[best] < .83 or scores[best] - scores[second] < .08:
+            gap = scores[best] - scores[second]
+            hit = scores[best] >= .83 and gap >= .08
+            recognition_trace("识图", "正中靶心/票数字形", digit=best, score=round(scores[best], 4),
+                              min_score=.83, alternate=second, gap=round(gap, 4), min_gap=.08, hit=hit,
+                              region=TICKET_BOX)
+            if not hit:
                 return None
             result.append(str(best))
         return int("".join(result))
@@ -209,11 +255,17 @@ class DeadShotVision:
             return visual
         model = _local_chinese_line()
         if model is None:
+            recognition_trace("OCR", "正中靶心/票数", hit=False, reason="本地 OCR 不可用")
             return None
-        first, alternate = (model.recognize(image.crop(box)) for box in (TICKET_BOX, (579, 275, 638, 305)))
+        boxes = (TICKET_BOX, (579, 275, 638, 305))
+        first, alternate = (model.recognize(image.crop(box)) for box in boxes)
         text, confidence = first
-        if (min(confidence, alternate[1]) >= .94 and text == alternate[0]
-                and text.isascii() and text.isdecimal()):
+        hit = (min(confidence, alternate[1]) >= .94 and text == alternate[0]
+               and text.isascii() and text.isdecimal())
+        ocr_trace("正中靶心/票数双区域", [text, alternate[0]], size=image.size, regions=boxes,
+                  confidence=[round(confidence, 4), round(alternate[1], 4)], min_confidence=.94,
+                  agreement=text == alternate[0], hit=hit)
+        if hit:
             return int(text)
         return None
 
@@ -245,6 +297,12 @@ class DeadShotVision:
         return None
 
     def read(self, screenshot):
+        result = self._read_frame(screenshot)
+        recognition_trace("判定", "正中靶心/页面", page=result.page.value, tickets=result.tickets,
+                          mode=result.mode, keys=result.tiles.count("key"), frame=screenshot.size)
+        return result
+
+    def _read_frame(self, screenshot):
         viewport = content_viewport(screenshot)
         if not .52 < viewport.width / viewport.height < .61:
             return Reading(Page.UNKNOWN, image=screenshot)
@@ -285,7 +343,8 @@ class Action:
         if self.kind == "resume":
             return view.playable
         if self.kind == "mode":
-            return view.page is Page.HOME and view.mode == self.cost and view.tickets == self.tickets
+            return (view.page is Page.HOME and view.mode == self.cost
+                    and (None in (self.tickets, view.tickets) or view.tickets == self.tickets))
         if self.kind == "shot":
             if view.page in (Page.SKIP, Page.RESULT):
                 return self.tiles.count("key") == 1
@@ -294,7 +353,7 @@ class Action:
                     and view.tiles[self.cell + 1:] == self.tiles[self.cell + 1:])
         if self.kind == "skip":
             return view.page is Page.RESULT
-        return view.page is Page.HOME and view.tickets is not None
+        return view.page is Page.HOME
 
 
 class Journal:
@@ -319,14 +378,19 @@ class Journal:
         ):
             raise RuntimeError("上次射击记录不完整。")
         if action.kind in ("start", "mode") and (
-            action.cost not in MULTIPLIERS or type(action.tickets) is not int
-            or action.tickets < (action.cost if action.kind == "start" else 0)
+            action.cost not in MULTIPLIERS or (
+                action.tickets is not None and (type(action.tickets) is not int
+                or action.tickets < (action.cost if action.kind == "start" else 0)))
         ):
             raise RuntimeError("上次开局票数记录不完整。")
         return action
 
     def write(self, action):
         _atomic_json_write(self.path, asdict(action) if action else {})
+
+    def acknowledgement_wait(self):
+        age = time.time() - self.path.stat().st_mtime
+        return max(0, ACTION_TIMEOUT - max(0, age))
 
 
 class DeadShotRun:
@@ -351,13 +415,15 @@ class DeadShotRun:
             if time.monotonic() >= earliest and accepts(view):
                 if view == previous:
                     return view
+                if previous is not None and view.same_layout(previous) and None in (view.tickets, previous.tickets):
+                    return replace(view, tickets=None)
                 previous = view
                 continue
             previous = None
             self.stop.wait(.09)
         raise RuntimeError(message)
 
-    def act(self, view, action, *, settle=0, timeout=6):
+    def act(self, view, action, *, settle=0, timeout=ACTION_TIMEOUT):
         self.check_stop()
         if self.journal.read() is not None:
             raise RuntimeError("上一次操作回执待核对。")
@@ -370,22 +436,51 @@ class DeadShotRun:
 
     @staticmethod
     def known(view):
-        return view.playable or view.page in (Page.SKIP, Page.RESULT) or (
-            view.page in (Page.HOME, Page.RESUME) and view.tickets is not None)
+        return view.playable or view.page in (Page.SKIP, Page.RESULT, Page.HOME, Page.RESUME)
 
     def reconcile(self, view):
         pending = self.journal.read()
         if pending is None:
-            return
-        entered_and_settled = (view.page is Page.HOME and pending.kind == "start"
-                               and view.tickets == pending.tickets - pending.cost)
-        manually_settled = view.page is Page.HOME and pending.kind in ("resume", "shot", "skip")
-        entered_and_playable = pending.kind == "start" and view.playable
-        if pending.receipt(view) or entered_and_playable or entered_and_settled or manually_settled:
+            return view, 0
+
+        def unchanged_home(current):
+            return (pending.kind in ("start", "mode") and current.page is Page.HOME
+                    and current.mode in MULTIPLIERS and pending.tickets is not None
+                    and current.tickets == pending.tickets)
+
+        # A stopped worker may have left the tap in flight. Use its original
+        # acknowledgement window before treating an unchanged home as stale.
+        if unchanged_home(view) and not pending.receipt(view):
+            delay = self.journal.acknowledgement_wait()
+            if delay:
+                view = self.observe(self.known, "还在等待上次操作回执，请确认游戏仍在活动页。",
+                                    timeout=delay + ACTION_TIMEOUT, earliest=time.monotonic() + delay)
+
+        paid_start = (pending.kind == "start" and pending.tickets is not None
+                      and view.tickets == pending.tickets - pending.cost)
+        settled = view.page is Page.HOME and (paid_start or pending.kind in ("resume", "shot", "skip", "exit"))
+        if settled:
+            self.journal.write(None)
+            self.report("上次已回到活动首页，原局计入本次第 1 轮。")
+            return view, 1
+
+        entered = pending.kind == "start" and (
+            view.playable or view.page in (Page.SKIP, Page.RESULT) or (
+                view.page is Page.RESUME and (paid_start or None in (pending.tickets, view.tickets))))
+        if pending.receipt(view) or entered:
             self.journal.write(None)
             self.report("已从当前画面核对上次操作。")
-            return
-        raise RuntimeError("上次操作回执仍待核对。请在游戏中确认待续局或结算后再启动。")
+            return view, 0
+
+        if unchanged_home(view):
+            self.journal.write(None)
+            self.report(f"活动首页仍有 {view.tickets} 张券，已清除上次{ACTION_LABELS[pending.kind]}的待核对记录。")
+            return view, 0
+
+        detail = f"上次{ACTION_LABELS[pending.kind]}回执仍待核对。"
+        if pending.tickets is not None and view.tickets is not None:
+            detail += f"操作前 {pending.tickets} 张券，当前 {view.tickets} 张。"
+        raise RuntimeError(f"{detail}请在游戏中确认待续局或结算后再启动。")
 
     def finish_board(self, view):
         while view.page is Page.BOARD:
@@ -405,30 +500,36 @@ class DeadShotRun:
             raise ValueError("轮数必须大于零。")
         if cost not in MULTIPLIERS:
             raise ValueError("请选择 ×1 或 ×5。")
-        view = self.observe(lambda current: self.known(current) or current.page in (Page.HOME, Page.RESUME),
+        view = self.observe(self.known,
                             "未识别到「正中靶心」活动。请打开游戏中的活动页面。")
-        if view.page in (Page.HOME, Page.RESUME) and view.tickets is None:
-            view = self.observe(self.known, "活动已识别，但右上角的神枪券数量未能确认。")
-        self.reconcile(view)
+        view, settled = self.reconcile(view)
+        if settled:
+            self.progress(settled, total)
         if view.page is not Page.HOME:
             self.report("当前待续局计入第 1 轮。")
-        for completed in range(1, total + 1):
-            balance = view.tickets
+        balance = view.tickets
+        for completed in range(settled + 1, total + 1):
             if view.page in (Page.HOME, Page.RESUME):
                 resume = view.page is Page.RESUME
                 needed = (total - completed + (0 if resume else 1)) * cost
-                if balance < needed:
+                if balance is not None and balance < needed:
                     raise RuntimeError(f"剩余 {balance} 张神枪券，×{cost} 这批还需 {needed} 张。")
                 if not resume:
                     if view.mode is None:
                         view = self.observe(lambda current: current.page is Page.HOME
-                                            and current.mode in MULTIPLIERS and current.tickets == balance,
+                                            and current.mode in MULTIPLIERS,
                                             "活动已识别，但倍率按钮与开局票价未能一致确认。")
                     if view.mode != cost:
-                        view = self.act(view, Action("mode", tickets=balance, cost=cost))
-                view = self.act(view, Action("resume" if resume else "start", tickets=balance, cost=cost),
+                        view = self.act(view, Action("mode", tickets=view.tickets, cost=cost))
+                    if view.tickets is not None and view.tickets != balance:
+                        balance = view.tickets
+                        if balance < needed:
+                            raise RuntimeError(f"剩余 {balance} 张神枪券，×{cost} 这批还需 {needed} 张。")
+                    if view.tickets is None:
+                        self.report(f"未读到券数，本局按已识别的 ×{cost} 票价预估使用 {cost} 张券。")
+                view = self.act(view, Action("resume" if resume else "start", tickets=view.tickets, cost=cost),
                                 settle=1.75)
-                if not resume:
+                if not resume and balance is not None:
                     balance -= cost
             view = self.finish_board(view)
             if view.page is Page.SKIP:
@@ -439,9 +540,16 @@ class DeadShotRun:
             view = self.observe(lambda current: current.page is Page.RESULT, "结算提示未稳定。",
                                 earliest=time.monotonic() + .75)
             view = self.act(view, Action("exit"))
-            if balance is not None and view.tickets != balance:
-                raise RuntimeError(f"票数回执不符，预计 {balance} 张，读到 {view.tickets} 张。")
-        self.report(f"已完成 {total} 轮，剩余 {view.tickets} 张神枪券。")
+            if view.tickets is not None:
+                if balance is not None and view.tickets != balance:
+                    raise RuntimeError(f"票数回执不符，预计 {balance} 张，读到 {view.tickets} 张。")
+                balance = view.tickets
+        if view.tickets is not None:
+            self.report(f"已完成 {total} 轮，剩余 {view.tickets} 张神枪券。")
+        elif balance is not None:
+            self.report(f"已完成 {total} 轮，预估剩余 {balance} 张神枪券。")
+        else:
+            self.report(f"已完成 {total} 轮，暂未读取到剩余神枪券数量。")
 
 
 def run_bound_dead_shot(adb, identity, total, stop, report, progress, *, cost=1):
@@ -468,8 +576,11 @@ def run_bound_dead_shot(adb, identity, total, stop, report, progress, *, cost=1)
         verify()
         if view.page in (Page.HOME, Page.RESUME) and point in (POINTS["start"], POINTS["mode"], POINTS["resume"]):
             fresh = read()
-            if fresh != view:
+            tickets_changed = None not in (fresh.tickets, view.tickets) and fresh.tickets != view.tickets
+            if not fresh.same_layout(view) or tickets_changed:
                 raise RuntimeError("输入前活动倍率或票数发生变化，已停止。")
+            if point == POINTS["start"] and fresh.tickets is not None and fresh.tickets < fresh.mode:
+                raise RuntimeError(f"开始前读到 {fresh.tickets} 张券，×{fresh.mode} 开局票数不足。")
             view = fresh
         if stop.is_set():
             raise InterruptedError()

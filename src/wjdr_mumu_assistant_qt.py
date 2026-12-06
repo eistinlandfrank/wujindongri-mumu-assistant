@@ -43,6 +43,7 @@ if __name__ == "__main__" and sys.argv[1:2] == ["--wjdr-ocr-check"]:
 from PIL import Image, ImageChops
 from wjdr_daily_visuals import intel_coloured_candidates, intel_expert, intel_expert_maybe_visible, intel_station_expert, recommended_tech
 from wjdr_ui_components import runtime_log_matches
+from wjdr_recognition_debug import recognition_scope
 from wjdr_daily_expedition import ExpeditionClaimLedger, run_expedition_claim
 from wjdr_daily_intel import IntelExpertLedger, match_hero_preview_any_level, match_hero_victory, match_selected_hero_battle
 from PySide6.QtCore import QObject, QPoint, QRect, Qt, QTimer, Signal, QDateTime, QTime
@@ -4324,7 +4325,8 @@ class MainWindow(FrontendLayout, ScoreboardUI, ScheduleUI, FortressUI, BearUI, Q
                 if not schedule_state("running", "已核验手机并取得独占权限；仅触发一次"):
                     return
                 self.signals.running.emit(True, running_text)
-                callback()
+                with recognition_scope(self._recognition_debug, device, running_text):
+                    callback()
             except InterruptedError:
                 self.log("任务已取消；未重试或重放后续输入。")
             except Exception as exc:
@@ -4686,6 +4688,8 @@ class MainWindow(FrontendLayout, ScoreboardUI, ScheduleUI, FortressUI, BearUI, Q
 
     def closeEvent(self, event: Any) -> None:
         self.stable_update.cancel()
+        self._recognition_debug.enabled.clear()
+        self._flush_recognition_debug()
         self.closing.set()
         self.stop_event.set()
         self._cancel_managed_beast()

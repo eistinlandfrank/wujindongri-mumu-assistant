@@ -13,6 +13,7 @@ from PIL import Image, ImageOps
 from wjdr_backend import CONFIG_DIR, GAME_PACKAGE, content_viewport, map_content_point, resource_path
 from wjdr_daily_timer import consistent_countdown, parse_countdown_text
 from wjdr_fortress_ocr import _local_chinese_line
+from wjdr_recognition_debug import ocr_trace, recognition_trace
 
 
 REFERENCE = (648, 1152)
@@ -43,7 +44,11 @@ class BanquetVision:
                                  cv2.TM_CCOEFF_NORMED)
 
     def match(self, pixels, name, box, threshold=.94):
-        return self.scores(pixels, name, box).max() >= threshold
+        score = float(self.scores(pixels, name, box).max())
+        hit = score >= threshold
+        recognition_trace("识图", f"盛宴殿堂/{name}", score=round(score, 4), min_score=threshold,
+                          region=box, canvas=REFERENCE, hit=hit)
+        return hit
 
     def badge(self, pixels):
         """Return None outside the supported world-map layout."""
@@ -85,7 +90,10 @@ class BanquetVision:
         if reader is None:
             raise RuntimeError("无法加载本地 OCR，不能确认宴会倒计时")
         text, confidence = reader.recognize(Image.fromarray(pixels[963:985, 461:543]))
-        if confidence >= .95 and re.fullmatch(r"[0-9]{2}:[0-9]{2}:[0-9]{2}", text):
+        hit = confidence >= .95 and bool(re.fullmatch(r"[0-9]{2}:[0-9]{2}:[0-9]{2}", text))
+        ocr_trace("盛宴殿堂/倒计时", [text], size=(82, 22), confidence=round(confidence, 4),
+                  min_confidence=.95, region=(461, 963, 543, 985), hit=hit)
+        if hit:
             return parse_countdown_text(text)
 
         # Use a tighter native-resolution luminance crop when the shortcut
@@ -104,7 +112,10 @@ class BanquetVision:
             if padded:
                 gray = ImageOps.expand(gray, border=(0, 4, 0, 3), fill=150)
             text, confidence = reader.recognize(gray)
-            if confidence < .90 or ":" not in text or not re.fullmatch(r"[0-9]{2}:?[0-9]{2}:?[0-9]{2}", text):
+            hit = confidence >= .90 and ":" in text and bool(re.fullmatch(r"[0-9]{2}:?[0-9]{2}:?[0-9]{2}", text))
+            ocr_trace("盛宴殿堂/倒计时补读", [text], size=gray.size, confidence=round(confidence, 4),
+                      min_confidence=.90, region=(left, top, right, bottom), hit=hit)
+            if not hit:
                 continue
             digits = text.replace(":", "")
             seconds = parse_countdown_text(f"{digits[:2]}:{digits[2:4]}:{digits[4:]}")

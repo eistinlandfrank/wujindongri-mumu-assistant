@@ -1,0 +1,77 @@
+"""Opt-in recognition traces that follow a task's bound ADB device."""
+
+from collections import Counter, deque
+from contextlib import contextmanager
+from contextvars import ContextVar
+import json
+from threading import Event, Lock
+import time
+
+
+_scope = ContextVar("recognition_debug", default=None)
+
+
+class RecognitionDebug:
+    def __init__(self) -> None:
+        self.enabled = Event()
+        self._lock = Lock()
+        self._pending = deque()
+        self._second = -1
+        self._seen = set()
+        self._skipped = Counter()
+        self._used = 0
+
+    def add(self, device: str, message: str) -> None:
+        now = int(time.monotonic())
+        with self._lock:
+            if now != self._second:
+                self._second = now
+                self._seen.clear()
+                self._used = 0
+            key = (device, message)
+            if key in self._seen:
+                return
+            if self._used >= 40 or len(self._pending) >= 160:
+                self._skipped[device] += 1
+                return
+            self._seen.add(key)
+            self._used += 1
+            self._pending.append(key)
+
+    def drain(self) -> list[tuple[str, str]]:
+        with self._lock:
+            items = list(self._pending)
+            self._pending.clear()
+            items.extend((device, f"识别调试 · 已省略 {count} 条高频记录") for device, count in self._skipped.items())
+            self._skipped.clear()
+        return items
+
+
+@contextmanager
+def recognition_scope(debug: RecognitionDebug, device: str, task: str):
+    token = _scope.set((debug, device, task))
+    try:
+        yield
+    finally:
+        _scope.reset(token)
+
+
+def recognition_debug_enabled() -> bool:
+    current = _scope.get()
+    return current is not None and current[0].enabled.is_set()
+
+
+def recognition_trace(kind: str, name: str, **details) -> None:
+    current = _scope.get()
+    if current is None or not current[0].enabled.is_set():
+        return
+    debug, device, task = current
+    # JSON escapes OCR line breaks so every result is still one searchable log row.
+    data = json.dumps(details, ensure_ascii=False, separators=(",", ":"), default=str)
+    debug.add(device, f"{kind} · {task} · {name} {data}")
+
+
+def ocr_trace(name: str, texts, *, size, **details) -> None:
+    if recognition_debug_enabled():
+        rows = [str(text)[:160] for text in texts[:12]]
+        recognition_trace("OCR", name, text=rows, lines=len(texts), size=size, **details)

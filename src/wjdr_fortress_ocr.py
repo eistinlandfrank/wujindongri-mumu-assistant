@@ -15,6 +15,7 @@ import cv2
 import numpy as np
 
 from wjdr_backend import CREATE_NO_WINDOW, resource_path
+from wjdr_recognition_debug import ocr_trace, recognition_debug_enabled
 from wjdr_scoreboard import restore_ocr_coordinates
 
 
@@ -45,6 +46,7 @@ class _LocalChineseLine:
         return "".join(self.characters[index] for index in active), confidence
 
     def recognize(self, image):
+        started = time.perf_counter() if recognition_debug_enabled() else None
         size = min(768, max(16, round(image.width * 48 / image.height)))
         rgb = cv2.resize(np.asarray(image.convert("RGB")), (size, 48), interpolation=cv2.INTER_LINEAR)
         pixels = rgb[:, :, ::-1].transpose(2, 0, 1).astype(np.float32) / 127.5 - 1.0
@@ -52,7 +54,10 @@ class _LocalChineseLine:
         if confidence < 0.80 and size < 320:
             alternative, score = self._read(pixels, 320)
             if score > confidence:
-                return alternative, score
+                text, confidence = alternative, score
+        if started is not None:
+            ocr_trace("PP-OCR 中文行", [text], size=image.size,
+                      confidence=round(confidence, 4), elapsed_ms=round((time.perf_counter() - started) * 1000, 1))
         return text, confidence
 
 
@@ -111,7 +116,10 @@ class FortressOcr:
             self.local_failed = True
             logging.getLogger(__name__).warning("内嵌中文 OCR 识别失败，使用 Windows OCR · %s", error)
             return None
-        return text if confidence >= 0.78 else None
+        hit = confidence >= 0.78
+        ocr_trace("堡垒/文字", [text], size=image.size, confidence=round(confidence, 4),
+                  min_confidence=.78, hit=hit)
+        return text if hit else None
 
     def _close(self) -> None:
         if self.process is None:
@@ -199,5 +207,9 @@ class FortressOcr:
                 pass
             if "error" in result:
                 raise ValueError(f"Windows OCR 识别失败：{result['error']}")
-            return restore_ocr_coordinates(result["lines"], image.width, image.height)
+            lines = restore_ocr_coordinates(result["lines"], image.width, image.height)
+            if recognition_debug_enabled():
+                ocr_trace("Windows OCR/堡垒", [line.get("text", "") for line in lines],
+                          size=image.size, language=language)
+            return lines
         raise InterruptedError()

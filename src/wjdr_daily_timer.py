@@ -6,6 +6,7 @@ In particular, a march duration is not a gathering duration.
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from dataclasses import dataclass
 import json
 import math
@@ -17,6 +18,7 @@ import sys
 import tempfile
 
 from PIL import Image, ImageOps
+from wjdr_recognition_debug import ocr_trace
 
 _TIME = re.compile(r'(?<![0-9A-Za-z])(\d{1,3}):(\d{2}):(\d{2})(?![0-9A-Za-z])')
 
@@ -87,15 +89,18 @@ def _read_ocr_lines(image: Image.Image, *, timeout: float = 5.0) -> list[str]:
 
 def read_countdown(image: Image.Image, *, timeout: float = 5.0) -> int | None:
     """Use packaged Windows OCR on a tight image; reject ambiguous readings."""
-    readings = [value for text in _read_ocr_lines(image, timeout=timeout)
-                if (value := parse_countdown_text(text)) is not None]
-    return readings[0] if len(readings) == 1 else None
+    texts = _read_ocr_lines(image, timeout=timeout)
+    readings = [value for text in texts if (value := parse_countdown_text(text)) is not None]
+    result = readings[0] if len(readings) == 1 else None
+    ocr_trace("Windows OCR/倒计时", texts, size=image.size, seconds=result, candidates=readings, hit=result is not None)
+    return result
 
 
 def read_countdown_pair(first: Image.Image, second: Image.Image,
                         first_at: float, second_at: float) -> Countdown | None:
     with ThreadPoolExecutor(max_workers=2) as executor:
-        first_seconds, second_seconds = executor.map(read_countdown, (first, second))
+        jobs = [executor.submit(copy_context().run, read_countdown, image) for image in (first, second)]
+        first_seconds, second_seconds = (job.result() for job in jobs)
     return consistent_countdown(first_seconds, second_seconds, first_at, second_at)
 
 

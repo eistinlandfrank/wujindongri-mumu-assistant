@@ -31,10 +31,11 @@ import numpy as np
 from PIL import Image, ImageChops, ImageStat
 
 from wjdr_mumu_ipc import IpcScreenshots
+from wjdr_recognition_debug import recognition_debug_enabled, recognition_trace
 
 
 APP_NAME = "无尽冬日 MuMu 助手"
-APP_VERSION = "6.0.22"
+APP_VERSION = "6.0.23"
 GAME_PACKAGE = "com.gof.china"
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 CONFIG_DIR = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "WJDRMuMuAssistant"
@@ -3680,6 +3681,7 @@ def match_template(
             int(template_stat.st_size),
         )
     except (OSError, ValueError):
+        recognition_trace("识图", template_path.name, min_score=threshold, hit=False, reason="模板无法读取")
         return None, 0.0
     screen_array = _screenshot_grayscale_cached(screenshot)
     full_screen_h, full_screen_w = screen_array.shape[:2]
@@ -3692,6 +3694,8 @@ def match_template(
         x1 = max(x0, min(full_screen_w, int(x1)))
         y1 = max(y0, min(full_screen_h, int(y1)))
         if x1 <= x0 or y1 <= y0:
+            recognition_trace("识图", template_path.name, min_score=threshold, hit=False,
+                              reason="搜索区为空", region=(x0, y0, x1, y1))
             return None, 0.0
         screen_array = screen_array[y0:y1, x0:x1]
         offset_x, offset_y = x0, y0
@@ -3738,12 +3742,18 @@ def match_template(
         _, value, _, location = cv2.minMaxLoc(result)
         if value > best_value:
             best_value, best_location, best_size = float(value), location, (width, height)
-    if best_value < threshold:
-        return None, max(0.0, best_value)
-    return (
+    point = (
         offset_x + best_location[0] + best_size[0] // 2,
         offset_y + best_location[1] + best_size[1] // 2,
-    ), best_value
+    )
+    hit = best_value >= threshold
+    if recognition_debug_enabled():
+        recognition_trace(
+            "识图", template_path.name, score=round(best_value, 4), min_score=threshold, hit=hit,
+            point=point if best_value > -1 else None, template_size=best_size, frame=screenshot.size,
+            region=(offset_x, offset_y, offset_x + screen_w, offset_y + screen_h),
+        )
+    return (point, best_value) if hit else (None, max(0.0, best_value))
 
 
 def _relative_region(
