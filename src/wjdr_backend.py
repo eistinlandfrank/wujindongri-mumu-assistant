@@ -23,6 +23,7 @@ from typing import Any, Callable
 if os.name == "nt":
     import ctypes
     import msvcrt
+    import winreg
     from ctypes import wintypes
 
 import cv2
@@ -33,7 +34,7 @@ from wjdr_mumu_ipc import IpcScreenshots
 
 
 APP_NAME = "无尽冬日 MuMu 助手"
-APP_VERSION = "6.0.16"
+APP_VERSION = "6.0.17"
 GAME_PACKAGE = "com.gof.china"
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 CONFIG_DIR = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "WJDRMuMuAssistant"
@@ -3117,10 +3118,84 @@ def fast_capture_is_blank(image: Image.Image) -> bool:
     return max(channel[1] for channel in sample.getextrema()) <= 3
 
 
+def _mumu_install_roots() -> list[Path]:
+    roots: list[Path] = []
+    if os.name == "nt":
+        uninstall = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"
+        for product in ("MuMuPlayerGlobal", "MuMuPlayer", "MuMu", "MuMu Player 12"):
+            for hive in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+                for view in (winreg.KEY_WOW64_64KEY, winreg.KEY_WOW64_32KEY):
+                    try:
+                        with winreg.OpenKey(hive, fr"{uninstall}\{product}", 0,
+                                            winreg.KEY_READ | view) as key:
+                            location, _ = winreg.QueryValueEx(key, "InstallLocation")
+                    except OSError:
+                        continue
+                    if isinstance(location, str) and location.strip():
+                        root = Path(os.path.expandvars(location.strip().strip('"')))
+                        if root.is_absolute():
+                            roots.append(root)
+
+        for variable in ("ProgramW6432", "ProgramFiles", "ProgramFiles(x86)"):
+            if directory := os.environ.get(variable):
+                netease = Path(directory) / "Netease"
+                roots.extend(netease / name for name in (
+                    "MuMuPlayerGlobal-12.0", "MuMu Player 12", "MuMu", "MuMuPlayer",
+                    "MuMuPlayer-12.0",
+                ))
+    return list(dict.fromkeys(roots))
+
+
+def _mumu_root_for_adb(adb_path: str) -> Path | None:
+    adb = Path(os.path.abspath(shutil.which(adb_path) or adb_path))
+    if adb.parent.name.lower() == "nx_main":
+        return adb.parent.parent
+    if adb.parent.name.lower() == "shell":
+        engine_dir = adb.parent.parent.parent
+        if engine_dir.name.lower() == "nx_device":
+            return engine_dir.parent
+        return adb.parent.parent
+    return None
+
+
+def _discover_mumu_adb(adb_override: str | None) -> tuple[str, Path | None]:
+    if adb_override and (root := _mumu_root_for_adb(adb_override)) is not None:
+        return adb_override, root
+
+    adb_only = None
+    manager_only = None
+    for root in _mumu_install_roots():
+        manager = root / "nx_main/MuMuManager.exe"
+        if manager.is_file() and manager_only is None:
+            manager_only = root
+        for relative in ("shell/adb.exe", "nx_main/adb.exe",
+                         "nx_device/12.0/shell/adb.exe", "nx_device/15.0/shell/adb.exe"):
+            adb = root / relative
+            if not adb.is_file():
+                continue
+            if manager.is_file():
+                return adb_override or str(adb), root
+            if adb_only is None:
+                adb_only = str(adb), root
+            break
+
+    if adb_override:
+        return adb_override, manager_only
+    if adb_only is not None:
+        return adb_only
+    legacy_root = Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"))
+    legacy_adb = legacy_root / "Nemu/vmonitor/bin/adb_server.exe"
+    adb = str(legacy_adb) if legacy_adb.is_file() else shutil.which("adb")
+    if adb:
+        return adb, manager_only
+    raise AdbError("没有找到 MuMu 自带的 ADB。请先安装并启动 MuMu 模拟器。")
+
+
 class MuMuADB:
     def __init__(self, adb_path: str | None = None) -> None:
-        self.adb_path = adb_path or self._find_adb()
-        self.manager_path = self._find_manager()
+        self.adb_path, self.install_root = _discover_mumu_adb(adb_path)
+        manager = self.install_root / "nx_main/MuMuManager.exe" if self.install_root else None
+        self.manager_path = str(manager) if manager and manager.is_file() else None
         self.device = ""
         self._ipc_screenshots = IpcScreenshots(AdbError)
         self.players: list[dict[str, Any]] = []
@@ -3135,33 +3210,6 @@ class MuMuADB:
         # can be mapped back to its stable manager instance (for example
         # index 2 / manager port 25664) without conflating cloned accounts.
         self.device_boot_ids: dict[str, str] = {}
-
-    @staticmethod
-    def _find_adb() -> str:
-        candidates = [
-            r"C:\Program Files\Netease\MuMuPlayerGlobal-12.0\shell\adb.exe",
-            r"C:\Program Files\Netease\MuMuPlayerGlobal-12.0\nx_main\adb.exe",
-            r"C:\Program Files\Netease\MuMuPlayerGlobal-12.0\nx_device\12.0\shell\adb.exe",
-            r"C:\Program Files\Netease\MuMu Player 12\shell\adb.exe",
-            r"C:\Program Files (x86)\Nemu\vmonitor\bin\adb_server.exe",
-        ]
-        found = shutil.which("adb")
-        if found:
-            candidates.append(found)
-        for candidate in candidates:
-            if Path(candidate).is_file():
-                return candidate
-        raise AdbError("没有找到 MuMu 自带的 ADB。请先安装并启动 MuMu Player 12。")
-
-    @staticmethod
-    def _find_manager() -> str | None:
-        for candidate in (
-            r"C:\Program Files\Netease\MuMuPlayerGlobal-12.0\nx_main\MuMuManager.exe",
-            r"C:\Program Files\Netease\MuMu Player 12\nx_main\MuMuManager.exe",
-        ):
-            if Path(candidate).is_file():
-                return candidate
-        return None
 
     def _run(self, args: list[str], timeout: float = 20, binary: bool = False) -> bytes | str:
         try:
@@ -3238,17 +3286,13 @@ class MuMuADB:
                     ports.add(int(player["adb_port"]))
             except (ValueError, TypeError, KeyError):
                 pass
-        for root in (
-            Path(r"C:\Program Files\Netease\MuMuPlayerGlobal-12.0\vms"),
-            Path(r"C:\Program Files\Netease\MuMu Player 12\vms"),
-        ):
-            if root.exists():
-                for config in root.glob("*/configs/vm_config.json"):
-                    try:
-                        data = json.loads(config.read_text(encoding="utf-8"))
-                        ports.add(int(data["vm"]["nat"]["port_forward"]["adb"]["host_port"]))
-                    except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError):
-                        pass
+        if self.install_root:
+            for config in (self.install_root / "vms").glob("*/configs/vm_config.json"):
+                try:
+                    data = json.loads(config.read_text(encoding="utf-8"))
+                    ports.add(int(data["vm"]["nat"]["port_forward"]["adb"]["host_port"]))
+                except (OSError, ValueError, KeyError, TypeError):
+                    pass
         return sorted(ports)
 
     def connect(self, preferred_device: str | None = None, *, allow_unavailable: bool = False) -> list[str]:
@@ -3334,6 +3378,7 @@ class MuMuADB:
 
     def clone_for_device(self, device: str | None = None) -> "MuMuADB":
         target = MuMuADB(self.adb_path)
+        target.install_root = self.install_root
         target.manager_path = self.manager_path
         target.players = list(self.players)
         target.device_identities = dict(self.device_identities)

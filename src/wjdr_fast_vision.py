@@ -46,7 +46,6 @@ from wjdr_backend import (
 )
 
 
-DEFAULT_ADB = r"C:\Program Files\Netease\MuMuPlayerGlobal-12.0\shell\adb.exe"
 DEFAULT_DEVICE = "127.0.0.1:16416"
 DEFAULT_SAFE_RELATIVE_BOX = (0.03, 0.25, 0.97, 0.86)
 
@@ -285,7 +284,7 @@ class FastVisionEngine:
         return frame, results, total_ms
 
 
-def capture_mumu(device: str, adb_path: str = DEFAULT_ADB, timeout: float = 20.0) -> Image.Image:
+def capture_mumu(device: str, adb_path: str | None = None, timeout: float = 20.0) -> Image.Image:
     """Resolve the selected ADB transport and read one frame through MuMu IPC."""
     target = MuMuADB(adb_path)
     target.set_device(device)
@@ -423,7 +422,7 @@ def add_match_arguments(parser: argparse.ArgumentParser) -> None:
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--image", type=Path, help="offline PNG/JPEG screenshot")
     source.add_argument("--device", help=f"read one MuMu IPC frame, for example {DEFAULT_DEVICE}")
-    parser.add_argument("--adb", default=DEFAULT_ADB, help="ADB executable path for device identity")
+    parser.add_argument("--adb", help="Override the MuMu ADB executable used for device identity")
     parser.add_argument("--pattern", default="daily", help="regex applied to template id/path/name")
     parser.add_argument("--threshold", type=float, default=0.94)
     parser.add_argument("--mode", choices=("fast", "robust"), default="fast")
