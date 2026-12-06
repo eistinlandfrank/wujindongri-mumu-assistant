@@ -36,6 +36,7 @@ BOXES = {
     "quality": (215, 571, 348, 607),
     "info": (654, 34, 687, 67),
     "result": (263, 1168, 457, 1201),
+    "result_scaled": (257, 1168, 463, 1201),
     "skip": (313, 1171, 408, 1201),
 }
 POINTS = {"start": (359, 1131), "mode": (583, 1135), "resume": (356, 1130),
@@ -110,6 +111,7 @@ class DeadShotVision:
         self.closed = tuple(self.samples["targets"].crop((n * 98, 0, (n + 1) * 98, 98))
                             for n in range(len(TARGETS)))
         self.captions = {name: white_mask(self.samples[name], 145, 36) for name in ("result", "skip")}
+        self.scaled_result = np.asarray(self.samples["result_scaled"])[:, :, 0].copy()
         bank = np.asarray(self.samples["ticket_digits"])[:, :, 0].astype(np.float32) / 255
         width, height = GLYPH_SIZE
         self.digits = tuple((digit, sample) for row in range(bank.shape[0] // height) for digit in range(10)
@@ -143,6 +145,22 @@ class DeadShotVision:
     def caption(self, image, name):
         sample = self.captions[name]
         return sample.sum() > 75 and white_mask(image.crop(BOXES[name]))[sample].mean() > .76
+
+    def result_caption(self, image, backdrop):
+        if self.caption(image, "result"):
+            return True
+        if backdrop >= 110:
+            return False
+        expected = self.captions["result"]
+        visible = white_mask(image.crop(BOXES["result"]), 120, 44)
+        matching = (expected & visible).sum()
+        if matching > .78 * expected.sum() and matching > .52 * visible.sum():
+            return True
+        left, top, right, bottom = BOXES["result_scaled"]
+        region = white_mask(image.crop((left - 5, top - 5, right + 5, bottom + 5)), 120, 44)
+        scores = cv2.matchTemplate(region.astype(np.uint8) * 255, self.scaled_result,
+                                   cv2.TM_CCOEFF_NORMED)
+        return scores.max() >= .82
 
     def tiles(self, image):
         values = []
@@ -187,22 +205,49 @@ class DeadShotVision:
             return int(text)
         return None
 
-    def read(self, screenshot):
-        viewport = content_viewport(screenshot)
-        if not .52 < viewport.width / viewport.height < .61:
-            return Reading(Page.UNKNOWN, image=screenshot)
-        image = screenshot.crop(viewport.box).convert("RGB").resize(CANVAS, Image.Resampling.BICUBIC)
-        title = self.entrance_anchor(image, "title", .87, 23) or self.entrance_anchor(image, "title_scaled", .90, 20)
-        if title and self.entrance_anchor(image, "ticket", .94, 15):
+    def read_entrance(self, image, screenshot):
+        if not self.entrance_anchor(image, "ticket", .94, 15):
+            return None
+        title = self.entrance_anchor(image, "title", .87, 23) or self.entrance_anchor(
+            image, "title_scaled", .90, 20)
+        if title:
             if any(self.entrance_anchor(image, name, .91, 24)
                    for name in ("start", "start5", "start_scaled")):
                 return Reading(Page.HOME, self.balance(image), image=screenshot, mode=self.mode(image))
             if self.entrance_anchor(image, "resume", .92, 16):
                 return Reading(Page.RESUME, self.balance(image), image=screenshot)
-        if self.matches(image, "pause", 7) and self.matches(image, "quality", 10) and self.matches(image, "info", 9):
-            return Reading(Page.BOARD, tiles=self.tiles(image), image=screenshot)
-        if max(image.getpixel((350, 110))) < 166:
-            if self.caption(image, "result"):
+
+        if not title and not self.entrance_anchor(image, "title", .81, 23):
+            return None
+        if self.entrance_anchor(image, "resume", .88, 10):
+            return Reading(Page.RESUME, self.balance(image), image=screenshot)
+
+        # Both the multiplier badge and the price must independently match
+        # before accepting a weaker title or start button on a scaled display.
+        mode = self.mode(image)
+        if mode is None:
+            return None
+        starts = ("start5",) if mode == 5 else ("start", "start_scaled")
+        if any(self.entrance_anchor(image, name, .87, 12) for name in starts):
+            return Reading(Page.HOME, self.balance(image), image=screenshot, mode=mode)
+        return None
+
+    def read(self, screenshot):
+        viewport = content_viewport(screenshot)
+        if not .52 < viewport.width / viewport.height < .61:
+            return Reading(Page.UNKNOWN, image=screenshot)
+        image = screenshot.crop(viewport.box).convert("RGB").resize(CANVAS, Image.Resampling.BICUBIC)
+        entrance = self.read_entrance(image, screenshot)
+        if entrance is not None:
+            return entrance
+        if self.matches(image, "pause", 7) and self.matches(image, "info", 9):
+            if self.matches(image, "quality", 10):
+                return Reading(Page.BOARD, tiles=self.tiles(image), image=screenshot)
+            if self.entrance_anchor(image, "quality", .89, 24) and (tiles := self.tiles(image)):
+                return Reading(Page.BOARD, tiles=tiles, image=screenshot)
+        backdrop = max(image.getpixel((350, 110)))
+        if backdrop < 166:
+            if self.result_caption(image, backdrop):
                 return Reading(Page.RESULT, image=screenshot)
             if self.caption(image, "skip"):
                 return Reading(Page.SKIP, image=screenshot)
@@ -358,12 +403,12 @@ class DeadShotRun:
                 if balance < needed:
                     raise RuntimeError(f"剩余 {balance} 张神枪券，×{cost} 这批还需 {needed} 张。")
                 if not resume:
-                    view = self.observe(lambda current: current.page is Page.HOME
-                                        and current.mode in MULTIPLIERS and current.tickets == balance,
-                                        "活动已识别，但倍率按钮与开局票价未能一致确认。")
+                    if view.mode is None:
+                        view = self.observe(lambda current: current.page is Page.HOME
+                                            and current.mode in MULTIPLIERS and current.tickets == balance,
+                                            "活动已识别，但倍率按钮与开局票价未能一致确认。")
                     if view.mode != cost:
                         view = self.act(view, Action("mode", tickets=balance, cost=cost))
-                view = self.observe(lambda current: current == view, "活动入口或票数发生变化。")
                 view = self.act(view, Action("resume" if resume else "start", tickets=balance, cost=cost),
                                 settle=1.75)
                 if not resume:
@@ -403,7 +448,7 @@ def run_bound_dead_shot(adb, identity, total, stop, report, progress, *, cost=1)
 
     def tap(view, point, reserve):
         verify()
-        if view.page is Page.HOME and point in (POINTS["start"], POINTS["mode"]):
+        if view.page in (Page.HOME, Page.RESUME) and point in (POINTS["start"], POINTS["mode"], POINTS["resume"]):
             fresh = read()
             if fresh != view:
                 raise RuntimeError("输入前活动倍率或票数发生变化，已停止。")

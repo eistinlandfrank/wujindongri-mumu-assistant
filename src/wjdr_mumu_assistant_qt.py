@@ -1062,8 +1062,8 @@ class MainWindow(FrontendLayout, ScoreboardUI, ScheduleUI, FortressUI, BearUI, Q
         self._connecting = True
         try:
             self.signals.status.emit("●  正在扫描", "busy")
-            adb = MuMuADB()
             preferred = self.adb.device if self.adb and self.adb.device else self.preferred_device
+            adb = MuMuADB.for_device(preferred)
             devices = adb.connect(preferred, allow_unavailable=True)
             if devices:
                 with ThreadPoolExecutor(max_workers=min(8, len(devices))) as executor:

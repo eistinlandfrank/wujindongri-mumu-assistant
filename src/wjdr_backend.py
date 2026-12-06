@@ -34,7 +34,7 @@ from wjdr_mumu_ipc import IpcScreenshots
 
 
 APP_NAME = "无尽冬日 MuMu 助手"
-APP_VERSION = "6.0.19"
+APP_VERSION = "6.0.20"
 GAME_PACKAGE = "com.gof.china"
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 CONFIG_DIR = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "WJDRMuMuAssistant"
@@ -3158,6 +3158,10 @@ def _mumu_root_for_adb(adb_path: str) -> Path | None:
     return None
 
 
+MUMU_ADB_PATHS = ("shell/adb.exe", "nx_main/adb.exe", "nx_device/12.0/shell/adb.exe",
+                  "nx_device/15.0/shell/adb.exe")
+
+
 def _discover_mumu_adb(adb_override: str | None) -> tuple[str, Path | None]:
     if adb_override and (root := _mumu_root_for_adb(adb_override)) is not None:
         return adb_override, root
@@ -3168,8 +3172,7 @@ def _discover_mumu_adb(adb_override: str | None) -> tuple[str, Path | None]:
         manager = root / "nx_main/MuMuManager.exe"
         if manager.is_file() and manager_only is None:
             manager_only = root
-        for relative in ("shell/adb.exe", "nx_main/adb.exe",
-                         "nx_device/12.0/shell/adb.exe", "nx_device/15.0/shell/adb.exe"):
+        for relative in MUMU_ADB_PATHS:
             adb = root / relative
             if not adb.is_file():
                 continue
@@ -3192,6 +3195,27 @@ def _discover_mumu_adb(adb_override: str | None) -> tuple[str, Path | None]:
 
 
 class MuMuADB:
+    @classmethod
+    def for_device(cls, preferred: str | None) -> "MuMuADB":
+        default = cls()
+        if not preferred or not re.fullmatch(r"(?:127\.0\.0\.1|localhost):\d+", preferred):
+            return default
+        serial = preferred.replace("localhost:", "127.0.0.1:", 1)
+        default.players = default._manager_players()
+        if default.player_for_device(serial) is not None:
+            return default
+        for root in _mumu_install_roots():
+            if root == default.install_root or not (root / "nx_main/MuMuManager.exe").is_file():
+                continue
+            adb = next((root / path for path in MUMU_ADB_PATHS if (root / path).is_file()), None)
+            if adb is None:
+                continue
+            other = cls(str(adb))
+            other.players = other._manager_players()
+            if (player := other.player_for_device(serial)) is not None and player.get("is_android_started"):
+                return other
+        return default
+
     def __init__(self, adb_path: str | None = None) -> None:
         self.adb_path, self.install_root = _discover_mumu_adb(adb_path)
         manager = self.install_root / "nx_main/MuMuManager.exe" if self.install_root else None
