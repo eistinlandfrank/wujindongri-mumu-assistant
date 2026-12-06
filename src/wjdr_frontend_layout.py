@@ -872,7 +872,7 @@ class FrontendLayout(BanquetUI, DeadShotUI):
         page.setWidget(body)
         layout = QVBoxLayout(body)
         layout.setContentsMargins(0, 0, 8, 0)
-        self.stable_update = StableUpdateCard(APP_VERSION)
+        self.stable_update = StableUpdateCard(APP_VERSION, self._stable_restart_binding, self.close)
         self.stable_update.available_changed.connect(
             lambda available: self.nav_buttons[8].setText("关于与安全 · 有更新" if available else PAGE_HEADERS[8][0])
         )

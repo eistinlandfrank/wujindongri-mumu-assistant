@@ -16,6 +16,11 @@ from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable
 
+if __name__ == "__main__" and sys.argv[1:2] == ["--wjdr-portable-update"]:
+    from wjdr_portable_restart import run_worker
+
+    raise SystemExit(run_worker(Path(sys.argv[2])))
+
 if __name__ == "__main__" and sys.argv[1:2] == ["--wjdr-ipc-worker"]:
     from wjdr_mumu_ipc import worker_main
 
@@ -4660,6 +4665,12 @@ class MainWindow(FrontendLayout, ScoreboardUI, ScheduleUI, FortressUI, BearUI, Q
                 self.log("检测到全局 F8，正在停止。")
             was_down = down
             time.sleep(0.08)
+
+    def _stable_restart_binding(self) -> str | None:
+        if (QApplication.activeModalWidget() or getattr(self, "_connecting", False)
+                or getattr(self, "_schedule_checking", False) or (self.worker and self.worker.is_alive())):
+            return None
+        return self.adb.device if self.adb else ""
 
     def closeEvent(self, event: Any) -> None:
         self.stable_update.cancel()

@@ -4,6 +4,7 @@ using System.IO;
 using System.IO.Compression;
 using System.Reflection;
 using System.Security.Cryptography;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Windows.Forms;
 
@@ -34,7 +35,7 @@ internal static class PortableLauncher
             throw new InvalidDataException("便携包包含无效路径");
         return target;
     }
-    static int Run(bool verifyOnly,Action<string> status) {
+    static int Run(bool verifyOnly,string device,Action<string> status) {
         string digest=TextResource("payload.sha256");
         string root=Path.GetFullPath(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                     "WJDRMuMuAssistant","portable",Version+"-"+digest.Substring(0,12)));
@@ -74,9 +75,12 @@ internal static class PortableLauncher
                 File.WriteAllText(Path.Combine(root,"portable-verification.log"),DateTime.UtcNow.ToString("o")+" SHA256 verified\n");
                 if(!verifyOnly) {
                     status("校验通过，正在打开无尽冬日助手…");
-                    Process.Start(new ProcessStartInfo(Path.Combine(root,"WJDRMuMuAssistant.exe")) {
+                    ProcessStartInfo start=new ProcessStartInfo(Path.Combine(root,"WJDRMuMuAssistant.exe")) {
                         WorkingDirectory=root,UseShellExecute=false
-                    });
+                    };
+                    if(device!=null) start.Arguments="--device "+device;
+                    start.EnvironmentVariables["WJDR_PORTABLE_LAUNCHER"]=Assembly.GetExecutingAssembly().Location;
+                    Process.Start(start);
                 }
                 return 0;
             } finally { if(acquired) mutex.ReleaseMutex(); }
@@ -85,8 +89,11 @@ internal static class PortableLauncher
     [STAThread]
     static int Main(string[] args) {
         bool verifyOnly=Array.IndexOf(args,"--verify-only")>=0;
+        int deviceIndex=Array.IndexOf(args,"--device");
+        string device=deviceIndex>=0 && deviceIndex+1<args.Length ? args[deviceIndex+1] : null;
+        if(deviceIndex>=0 && (device==null || !Regex.IsMatch(device,@"\A[A-Za-z0-9.:-]+\z"))) return 2;
         using(System.Threading.Timer guard=new System.Threading.Timer(_=>Environment.Exit(124),null,30000,Timeout.Infinite)) {
-            if(verifyOnly) { try{return Run(true,_=>{});}catch{return 1;} }
+            if(verifyOnly) { try{return Run(true,null,_=>{});}catch{return 1;} }
             Application.EnableVisualStyles();
             Form form=new Form {Text="无尽冬日助手 "+Version+" · 免安装",Width=450,Height=145,
                 StartPosition=FormStartPosition.CenterScreen,FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false};
@@ -95,7 +102,7 @@ internal static class PortableLauncher
             form.Controls.Add(label);form.Controls.Add(progress);
             int result=1;
             form.Shown+=(sender,evt)=>ThreadPool.QueueUserWorkItem(_=> {
-                try { result=Run(false,text=>form.BeginInvoke((Action)(()=>label.Text=text))); }
+                try { result=Run(false,device,text=>form.BeginInvoke((Action)(()=>label.Text=text))); }
                 catch(Exception ex) { form.Invoke((Action)(()=>MessageBox.Show(form,ex.Message,"便携启动失败"))); }
                 finally { form.BeginInvoke((Action)(()=>form.Close())); }
             });

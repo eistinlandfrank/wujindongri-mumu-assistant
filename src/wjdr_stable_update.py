@@ -11,6 +11,16 @@ LATEST_RELEASE = f"https://api.github.com/repos/{REPOSITORY}/releases/latest"
 STABLE_LABEL = "WJDR Stable"
 VERSION_PATTERN = r"(?:0|[1-9][0-9]{0,4})(?:\.(?:0|[1-9][0-9]{0,4})){2}"
 MAX_PORTABLE_BYTES = 512 * 1024 * 1024
+DOWNLOAD_MIRROR = "https://ghfast.top/"
+MAX_DELTA_BYTES = 32 * 1024 * 1024
+
+
+@dataclass(frozen=True)
+class UpdateAsset:
+    filename: str
+    url: str
+    size: int
+    sha256: str
 
 
 @dataclass(frozen=True)
@@ -20,6 +30,11 @@ class StableRelease:
     url: str
     size: int
     sha256: str
+    delta: UpdateAsset | None = None
+
+
+def delta_filename(current: str, version: str) -> str:
+    return f"WJDRMuMuAssistant_v{current}_to_v{version}.delta"
 
 
 def read_stable_release(payload: bytes, current: str) -> StableRelease | None:
@@ -56,12 +71,30 @@ def read_stable_release(payload: bytes, current: str) -> StableRelease | None:
             or not re.fullmatch(r"sha256:[0-9a-fA-F]{64}", digest)
         ):
             raise ValueError("Invalid stable portable asset")
-        return StableRelease(version, filename, url, size, digest[7:].lower())
+        delta = _release_delta(assets, current, version, size)
+        return StableRelease(version, filename, url, size, digest[7:].lower(), delta)
+    return None
+
+
+def _release_delta(assets: list, current: str, version: str, full_size: int) -> UpdateAsset | None:
+    if not re.fullmatch(VERSION_PATTERN, current):
+        return None
+    name = delta_filename(current, version)
+    url = f"https://github.com/{REPOSITORY}/releases/download/v{version}/{name}"
+    for asset in assets:
+        if not isinstance(asset, dict) or asset.get("name") != name:
+            continue
+        size = asset.get("size")
+        digest = asset.get("digest")
+        if (asset.get("state") == "uploaded" and asset.get("browser_download_url") == url
+                and type(size) is int and 0 < size < min(full_size, MAX_DELTA_BYTES)
+                and isinstance(digest, str) and re.fullmatch(r"sha256:[0-9a-fA-F]{64}", digest)):
+            return UpdateAsset(name, url, size, digest[7:].lower())
     return None
 
 
 class PortableVerification:
-    def __init__(self, release: StableRelease) -> None:
+    def __init__(self, release: StableRelease | UpdateAsset) -> None:
         self.release = release
         self.size = 0
         self.digest = hashlib.sha256()
