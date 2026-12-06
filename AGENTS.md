@@ -23,6 +23,7 @@
 - Source preview: launch src/wjdr_mumu_assistant_qt.py with --device <current-adb> and no automatic game task. Do not reopen an old package to test current source.
 - Primary release is no-install WJDRMuMuAssistant_vX.Y.Z_Portable.exe. Test actual one-click boot, source-current runtime/assets and absence of developer-path dependencies. Do not publish Setup.exe as primary.
 - Other-account/machine support is pending until a compatibility matrix is verified. Do not generalize one successful account into universal support.
+- Turn customer reports into compatibility regressions. Cover the reported MuMu edition, resolution, and existing saved state where evidence is available. Test unreadable or changed ticket counts separately from visual button recognition, and document which device combinations were actually tested.
 
 ## Repository maintenance
 - Use README.md for current usage and build commands. Use Git tags and releases for version history. Old milestone snapshots are available in Git history.

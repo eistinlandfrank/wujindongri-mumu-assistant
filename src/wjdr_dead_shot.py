@@ -344,8 +344,7 @@ class Action:
         if self.kind == "resume":
             return view.playable
         if self.kind == "mode":
-            return (view.page is Page.HOME and view.mode == self.cost
-                    and (None in (self.tickets, view.tickets) or view.tickets == self.tickets))
+            return view.page is Page.HOME and view.mode == self.cost
         if self.kind == "shot":
             if view.page in (Page.SKIP, Page.RESULT):
                 return self.tiles.count("key") == 1
@@ -415,10 +414,8 @@ class DeadShotRun:
             self.check_stop()
             view = self.read()
             if time.monotonic() >= earliest and accepts(view):
-                if view == previous:
-                    return view
-                if previous is not None and view.same_layout(previous) and None in (view.tickets, previous.tickets):
-                    return replace(view, tickets=None)
+                if previous is not None and view.same_layout(previous):
+                    return view if view.tickets == previous.tickets else replace(view, tickets=None)
                 previous = view
                 continue
             previous = None
@@ -445,15 +442,14 @@ class DeadShotRun:
         if pending is None:
             return view, 0
 
-        def unchanged_home(current):
-            return (pending.kind in ("start", "mode") and current.page is Page.HOME
-                    and current.mode in MULTIPLIERS and (
-                        (pending.tickets is not None and current.tickets == pending.tickets)
-                        or (pending.kind == "mode" and None in (pending.tickets, current.tickets))))
+        def recoverable_home(current):
+            return (current.page is Page.HOME and current.mode in MULTIPLIERS
+                    and (pending.kind == "mode" or (pending.kind == "start"
+                        and pending.tickets is not None and current.tickets == pending.tickets)))
 
         # A stopped worker may have left the tap in flight. Use its original
         # acknowledgement window before treating an unchanged home as stale.
-        if unchanged_home(view) and not pending.receipt(view):
+        if recoverable_home(view) and not pending.receipt(view):
             delay = self.journal.acknowledgement_wait()
             if delay:
                 view = self.observe(self.known, "还在等待上次操作回执，请确认游戏仍在活动页。",
@@ -470,12 +466,14 @@ class DeadShotRun:
         entered = pending.kind == "start" and (
             view.playable or view.page in (Page.SKIP, Page.RESULT) or (
                 view.page is Page.RESUME and (paid_start or None in (pending.tickets, view.tickets))))
-        if pending.receipt(view) or entered:
+        resumed_after_mode = pending.kind == "mode" and (
+            view.playable or view.page in (Page.RESUME, Page.SKIP, Page.RESULT))
+        if pending.receipt(view) or entered or resumed_after_mode:
             self.journal.write(None)
             self.report("已从当前画面核对上次操作。")
             return view, 0
 
-        if unchanged_home(view):
+        if recoverable_home(view):
             self.journal.write(None)
             if pending.kind == "mode":
                 self.report("已确认当前倍率，清除上次切换倍率的待核对记录。")
@@ -601,7 +599,8 @@ def run_bound_dead_shot(adb, identity, total, stop, report, progress, *, cost=1)
         verify()
         if view.page in (Page.HOME, Page.RESUME) and point in (POINTS["start"], POINTS["mode"], POINTS["resume"]):
             fresh = read()
-            tickets_changed = None not in (fresh.tickets, view.tickets) and fresh.tickets != view.tickets
+            tickets_changed = (point == POINTS["start"] and fresh.tickets is not None
+                               and view.tickets is not None and fresh.tickets != view.tickets)
             if not fresh.same_layout(view) or tickets_changed:
                 raise RuntimeError("输入前活动倍率或票数发生变化，已停止。")
             if point == POINTS["start"] and fresh.tickets is not None and fresh.tickets < fresh.mode:
