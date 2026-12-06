@@ -38,6 +38,7 @@ BOXES = {
     "result": (263, 1168, 457, 1201),
     "result_scaled": (257, 1168, 463, 1201),
     "skip": (313, 1171, 408, 1201),
+    "skip_scaled": (306, 1169, 416, 1203),
 }
 POINTS = {"start": (359, 1131), "mode": (583, 1135), "resume": (356, 1130),
           "skip": (357, 1186), "exit": (356, 1185)}
@@ -112,6 +113,8 @@ class DeadShotVision:
                             for n in range(len(TARGETS)))
         self.captions = {name: white_mask(self.samples[name], 145, 36) for name in ("result", "skip")}
         self.scaled_result = np.asarray(self.samples["result_scaled"])[:, :, 0].copy()
+        self.skip_shape = white_mask(self.samples["skip"], 120, 44).astype(np.uint8) * 255
+        self.scaled_skip = np.asarray(self.samples["skip_scaled"])[:, :, 0].copy()
         bank = np.asarray(self.samples["ticket_digits"])[:, :, 0].astype(np.float32) / 255
         width, height = GLYPH_SIZE
         self.digits = tuple((digit, sample) for row in range(bank.shape[0] // height) for digit in range(10)
@@ -146,6 +149,19 @@ class DeadShotVision:
         sample = self.captions[name]
         return sample.sum() > 75 and white_mask(image.crop(BOXES[name]))[sample].mean() > .76
 
+    def aligned_caption(self, image, name, template, *, scales=(1,), minimum_score=.82):
+        left, top, right, bottom = BOXES[name]
+        visible = white_mask(image.crop((left - 6, top - 6, right + 6, bottom + 6)), 120, 44)
+        pixels = visible.astype(np.uint8) * 255
+        height, width = template.shape
+        for scale in scales:
+            size = (round(width * scale), round(height * scale))
+            probe = template if scale == 1 else cv2.resize(template, size, interpolation=cv2.INTER_NEAREST_EXACT)
+            scores = cv2.matchTemplate(pixels, probe, cv2.TM_CCOEFF_NORMED)
+            if scores.max() >= minimum_score:
+                return True
+        return False
+
     def result_caption(self, image, backdrop):
         if self.caption(image, "result"):
             return True
@@ -156,11 +172,7 @@ class DeadShotVision:
         matching = (expected & visible).sum()
         if matching > .78 * expected.sum() and matching > .52 * visible.sum():
             return True
-        left, top, right, bottom = BOXES["result_scaled"]
-        region = white_mask(image.crop((left - 5, top - 5, right + 5, bottom + 5)), 120, 44)
-        scores = cv2.matchTemplate(region.astype(np.uint8) * 255, self.scaled_result,
-                                   cv2.TM_CCOEFF_NORMED)
-        return scores.max() >= .82
+        return self.aligned_caption(image, "result_scaled", self.scaled_result)
 
     def tiles(self, image):
         values = []
@@ -245,11 +257,16 @@ class DeadShotVision:
                 return Reading(Page.BOARD, tiles=self.tiles(image), image=screenshot)
             if self.entrance_anchor(image, "quality", .89, 24) and (tiles := self.tiles(image)):
                 return Reading(Page.BOARD, tiles=tiles, image=screenshot)
-        backdrop = max(image.getpixel((350, 110)))
+        # A colored reward glow can make one channel bright on an otherwise dim board.
+        backdrop = sorted(image.getpixel((350, 110)))[1]
         if backdrop < 166:
+            if self.caption(image, "skip"):
+                return Reading(Page.SKIP, image=screenshot)
             if self.result_caption(image, backdrop):
                 return Reading(Page.RESULT, image=screenshot)
-            if self.caption(image, "skip"):
+            if (self.aligned_caption(image, "skip_scaled", self.scaled_skip, minimum_score=.78)
+                    or self.aligned_caption(image, "skip", self.skip_shape,
+                                            scales=(1, .96, 1.04), minimum_score=.78)):
                 return Reading(Page.SKIP, image=screenshot)
         return Reading(Page.UNKNOWN, image=screenshot)
 
@@ -416,6 +433,7 @@ class DeadShotRun:
             view = self.finish_board(view)
             if view.page is Page.SKIP:
                 view = self.act(view, Action("skip"), timeout=8)
+                self.report("已点击跳过动画。")
             self.progress(completed, total)
             self.report(f"第 {completed}/{total} 轮已结算。")
             view = self.observe(lambda current: current.page is Page.RESULT, "结算提示未稳定。",
