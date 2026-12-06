@@ -4,7 +4,6 @@ from collections import deque
 from dataclasses import dataclass, field
 import math
 from queue import Empty, SimpleQueue
-import re
 import time
 
 from PySide6.QtCore import QTimer
@@ -83,17 +82,8 @@ class BanquetUI:
         self._refresh_banquet_page()
         return page
 
-    def _banquet_binding(self):
-        item = self.device_combo.currentData()
-        if not self.adb or not isinstance(item, dict) or item.get("device") != self.adb.device:
-            return None, ""
-        identity = str(item.get("identity", ""))
-        if not re.fullmatch(r"mumu:\d+:android:[0-9a-f]+", identity):
-            return None, ""
-        return item, identity
-
     def _refresh_banquet_page(self):
-        item, identity = self._banquet_binding()
+        item, identity = self._selected_mumu_account()
         run = self._banquet_runs.get(identity)
         own = False
         count = 0
@@ -132,7 +122,7 @@ class BanquetUI:
             scrollbar.setValue(scrollbar.maximum())
 
     def _start_banquet_flow(self):
-        item, identity = self._banquet_binding()
+        item, identity = self._selected_mumu_account()
         if item is None or not self.banquet_start.isEnabled():
             return
         target = self.adb.clone_for_device(item["device"])
@@ -160,7 +150,7 @@ class BanquetUI:
         self._refresh_banquet_page()
 
     def _stop_banquet_flow(self):
-        _, identity = self._banquet_binding()
+        _, identity = self._selected_mumu_account()
         run = self._banquet_runs.get(identity)
         if run and run.worker is self.worker and run.worker and run.worker.is_alive():
             self.stop_event.set()
