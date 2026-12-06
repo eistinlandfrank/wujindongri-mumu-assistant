@@ -34,7 +34,7 @@ from wjdr_mumu_ipc import IpcScreenshots
 
 
 APP_NAME = "无尽冬日 MuMu 助手"
-APP_VERSION = "6.0.20"
+APP_VERSION = "6.0.21"
 GAME_PACKAGE = "com.gof.china"
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 CONFIG_DIR = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "WJDRMuMuAssistant"
@@ -3197,24 +3197,31 @@ def _discover_mumu_adb(adb_override: str | None) -> tuple[str, Path | None]:
 class MuMuADB:
     @classmethod
     def for_device(cls, preferred: str | None) -> "MuMuADB":
+        """Choose the install that owns the requested or an available instance."""
         default = cls()
-        if not preferred or not re.fullmatch(r"(?:127\.0\.0\.1|localhost):\d+", preferred):
-            return default
-        serial = preferred.replace("localhost:", "127.0.0.1:", 1)
-        default.players = default._manager_players()
-        if default.player_for_device(serial) is not None:
-            return default
-        for root in _mumu_install_roots():
-            if root == default.install_root or not (root / "nx_main/MuMuManager.exe").is_file():
-                continue
-            adb = next((root / path for path in MUMU_ADB_PATHS if (root / path).is_file()), None)
-            if adb is None:
-                continue
-            other = cls(str(adb))
-            other.players = other._manager_players()
-            if (player := other.player_for_device(serial)) is not None and player.get("is_android_started"):
-                return other
-        return default
+        serial = (preferred or "").replace("localhost:", "127.0.0.1:", 1)
+        direct = re.fullmatch(r"127\.0\.0\.1:\d+", serial)
+
+        def clients():
+            yield default
+            for root in _mumu_install_roots():
+                if root == default.install_root or not (root / "nx_main/MuMuManager.exe").is_file():
+                    continue
+                adb = next((root / path for path in MUMU_ADB_PATHS if (root / path).is_file()), None)
+                if adb is not None:
+                    yield cls(str(adb))
+
+        available = None
+        for client in clients():
+            client.players = client._manager_players()
+            running = [p for p in client.players if p.get("is_android_started") or p.get("is_process_started")]
+            if direct and client.player_for_device(serial) in running:
+                return client
+            if running and available is None:
+                available = client
+                if not direct:
+                    break
+        return available or default
 
     def __init__(self, adb_path: str | None = None) -> None:
         self.adb_path, self.install_root = _discover_mumu_adb(adb_path)

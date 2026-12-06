@@ -1105,9 +1105,9 @@ class MainWindow(FrontendLayout, ScoreboardUI, ScheduleUI, FortressUI, BearUI, Q
             self.current_image = None
             self.selected_point = self.selected_region = self.selected_source_size = None
             self.screenshot.set_pil_image(None)
-            self.signals.status.emit("●  请选择在线实例", "error")
+        self._refresh_device_readiness()
+        if not selected:
             return
-        self.signals.status.emit("●  已就绪", "ready")
         if self.resume_fortress_requested and selected == self.preferred_device:
             self.resume_fortress_requested = False
             identity = self.fortress_identity
@@ -1313,8 +1313,20 @@ class MainWindow(FrontendLayout, ScoreboardUI, ScheduleUI, FortressUI, BearUI, Q
         self.click_count.setText("0")
         self.runtime_label.setText("00:00:00")
         self._load_log_tail()
+        self._refresh_device_readiness()
         self.log(f"当前窗口已绑定 {item['device']}。")
         self._run_async(self._capture_job)
+
+    def _refresh_device_readiness(self) -> None:
+        item, _ = self._selected_mumu_account()
+        if not self.adb:
+            self._set_status("●  请选择在线实例", "error")
+        elif item:
+            self._set_status("●  已就绪", "ready")
+        else:
+            self._set_status("●  设备身份待确认", "error")
+        self._refresh_banquet_page()
+        self._refresh_dead_shot()
 
     def _capture_job(self) -> None:
         try:
