@@ -13,6 +13,7 @@
 - User confirms empty compact list disappears when all armies return. Two fresh known-world, collapsed-panel, no-list proofs may establish hidden idle; present-but-unreadable list is unknown. Never invent six slots.
 - Require exact named 打野; otherwise promptly tell the user to save that formation in-game. Never select another team by default.
 - Keep only tight de-identified milestone evidence. Saved images never replace fresh runtime frames. Curated assets require focused positive/negative tests.
+- Prefer visual recognition of stable controls, icons, and number glyphs. Use OCR only for text or numbers that those recognizers cannot cover reliably. Confirm consequential inputs on fresh frames, and stop on ambiguous readings.
 - Normalize Android game-content coordinates; do not mix Windows DPI/window pixels into ADB taps.
 
 ## Test and release

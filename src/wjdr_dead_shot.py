@@ -8,6 +8,7 @@ from pathlib import Path
 from random import choice
 import time
 
+import cv2
 import numpy as np
 from PIL import Image, ImageChops, ImageStat
 
@@ -21,9 +22,15 @@ TARGETS = tuple((x, y) for y in (732, 927, 1122) for x in (115, 277, 439, 601))
 TILE_LABELS = ("closed", "key", "upgrade", "plus")
 BOXES = {
     "title": (39, 210, 209, 253),
+    "title_scaled": (39, 210, 209, 253),
     "ticket": (523, 266, 562, 311),
     "start": (247, 1098, 479, 1171),
+    "start5": (247, 1098, 479, 1171),
+    "start_scaled": (247, 1098, 479, 1171),
     "x1": (558, 1115, 610, 1153),
+    "x5": (558, 1115, 610, 1153),
+    "cost1": (355, 1141, 403, 1170),
+    "cost5": (355, 1141, 403, 1170),
     "resume": (222, 1091, 496, 1163),
     "pause": (34, 35, 86, 86),
     "quality": (215, 571, 348, 607),
@@ -31,7 +38,11 @@ BOXES = {
     "result": (263, 1168, 457, 1201),
     "skip": (313, 1171, 408, 1201),
 }
-POINTS = {"start": (359, 1131), "resume": (356, 1130), "skip": (357, 1186), "exit": (356, 1185)}
+POINTS = {"start": (359, 1131), "mode": (583, 1135), "resume": (356, 1130),
+          "skip": (357, 1186), "exit": (356, 1185)}
+TICKET_BOX = (568, 274, 638, 304)
+GLYPH_SIZE = (16, 24)
+MULTIPLIERS = (1, 5)
 
 
 class Page(Enum):
@@ -49,6 +60,7 @@ class Reading:
     tickets: int | None = None
     tiles: tuple[str, ...] = ()
     image: Image.Image | None = field(default=None, compare=False, repr=False)
+    mode: int | None = None
 
     @property
     def playable(self) -> bool:
@@ -70,19 +82,63 @@ def white_mask(image, minimum=138, spread=45):
     return (low > minimum) & ((rgb.max(axis=2) - low) < spread)
 
 
+def ticket_glyphs(image):
+    mask = white_mask(image, 175, 44)
+    edges = np.flatnonzero(np.diff(np.r_[False, mask.any(axis=0), False]))
+    if len(edges) < 2 or edges[0] == 0 or edges[-1] == mask.shape[1]:
+        return ()
+    glyphs = []
+    for left, right in zip(edges[::2], edges[1::2]):
+        ink = mask[:, left:right]
+        rows = np.flatnonzero(ink.any(axis=1))
+        height = rows[-1] - rows[0] + 1
+        if not 10 <= height <= 23 or not 4 <= right - left <= 16:
+            return ()
+        tile = cv2.resize(ink[rows[0]:rows[-1] + 1].astype(np.float32), GLYPH_SIZE,
+                          interpolation=cv2.INTER_LINEAR)
+        glyphs.append(tile)
+    return tuple(glyphs)
+
+
 class DeadShotVision:
     def __init__(self):
         assets = resource_path("assets/dead_shot")
         self.samples = {}
-        for name in (*BOXES, "targets", *TILE_LABELS[1:]):
+        for name in (*BOXES, "targets", "ticket_digits", *TILE_LABELS[1:]):
             with Image.open(assets / f"{name}.png") as image:
                 self.samples[name] = image.convert("RGB")
         self.closed = tuple(self.samples["targets"].crop((n * 98, 0, (n + 1) * 98, 98))
                             for n in range(len(TARGETS)))
         self.captions = {name: white_mask(self.samples[name], 145, 36) for name in ("result", "skip")}
+        bank = np.asarray(self.samples["ticket_digits"])[:, :, 0].astype(np.float32) / 255
+        width, height = GLYPH_SIZE
+        self.digits = tuple((digit, sample) for row in range(bank.shape[0] // height) for digit in range(10)
+                            if (sample := bank[row * height:(row + 1) * height,
+                                               digit * width:(digit + 1) * width]).any())
 
     def matches(self, image, name, threshold):
         return difference(image.crop(BOXES[name]), self.samples[name]) < threshold
+
+    def entrance_anchor(self, image, name, correlation, error):
+        """Allow a small local offset for scaled Android content."""
+        left, top, right, bottom = BOXES[name]
+        sample = self.samples[name]
+        region = image.crop((left - 16, top - 12, right + 16, bottom + 12))
+        pixels = np.asarray(region)
+        for scale in (1, .96, 1.04):
+            size = (round(sample.width * scale), round(sample.height * scale))
+            probe = sample if scale == 1 else sample.resize(size, Image.Resampling.BICUBIC)
+            scores = cv2.matchTemplate(pixels, np.asarray(probe), cv2.TM_CCOEFF_NORMED)
+            _, score, _, (x, y) = cv2.minMaxLoc(scores)
+            if score >= correlation and difference(region.crop((x, y, x + size[0], y + size[1])), probe) < error:
+                return True
+        return False
+
+    def mode(self, image):
+        visible = [mode for mode in MULTIPLIERS
+                   if self.entrance_anchor(image, f"x{mode}", .93, 16)
+                   and self.entrance_anchor(image, f"cost{mode}", .93, 16)]
+        return visible[0] if len(visible) == 1 else None
 
     def caption(self, image, name):
         sample = self.captions[name]
@@ -101,13 +157,33 @@ class DeadShotVision:
             values.append(scores[0][1])
         return tuple(values)
 
-    @staticmethod
-    def balance(image):
+    def visual_balance(self, image):
+        glyphs = ticket_glyphs(image.crop(TICKET_BOX))
+        if not glyphs:
+            return None
+        result = []
+        for glyph in glyphs:
+            scores = {}
+            for digit, template in self.digits:
+                score = float(np.minimum(glyph, template).sum() / np.maximum(glyph, template).sum())
+                scores[digit] = max(scores.get(digit, 0), score)
+            best, second = sorted(scores, key=scores.get, reverse=True)[:2]
+            if scores[best] < .83 or scores[best] - scores[second] < .08:
+                return None
+            result.append(str(best))
+        return int("".join(result))
+
+    def balance(self, image):
+        visual = self.visual_balance(image)
+        if visual is not None:
+            return visual
         model = _local_chinese_line()
         if model is None:
             return None
-        text, confidence = model.recognize(image.crop((568, 274, 638, 304)))
-        if confidence >= .94 and text.isascii() and text.isdecimal():
+        first, alternate = (model.recognize(image.crop(box)) for box in (TICKET_BOX, (579, 275, 638, 305)))
+        text, confidence = first
+        if (min(confidence, alternate[1]) >= .94 and text == alternate[0]
+                and text.isascii() and text.isdecimal()):
             return int(text)
         return None
 
@@ -116,10 +192,12 @@ class DeadShotVision:
         if not .52 < viewport.width / viewport.height < .61:
             return Reading(Page.UNKNOWN, image=screenshot)
         image = screenshot.crop(viewport.box).convert("RGB").resize(CANVAS, Image.Resampling.BICUBIC)
-        if self.matches(image, "title", 7) and self.matches(image, "ticket", 9):
-            if self.matches(image, "start", 9) and self.matches(image, "x1", 8):
-                return Reading(Page.HOME, self.balance(image), image=screenshot)
-            if self.matches(image, "resume", 8):
+        title = self.entrance_anchor(image, "title", .87, 23) or self.entrance_anchor(image, "title_scaled", .90, 20)
+        if title and self.entrance_anchor(image, "ticket", .94, 15):
+            if any(self.entrance_anchor(image, name, .91, 24)
+                   for name in ("start", "start5", "start_scaled")):
+                return Reading(Page.HOME, self.balance(image), image=screenshot, mode=self.mode(image))
+            if self.entrance_anchor(image, "resume", .92, 16):
                 return Reading(Page.RESUME, self.balance(image), image=screenshot)
         if self.matches(image, "pause", 7) and self.matches(image, "quality", 10) and self.matches(image, "info", 9):
             return Reading(Page.BOARD, tiles=self.tiles(image), image=screenshot)
@@ -137,12 +215,15 @@ class Action:
     tickets: int | None = None
     tiles: tuple[str, ...] = ()
     cell: int | None = None
+    cost: int = 1
 
     def receipt(self, view):
         if self.kind == "start":
             return view.playable and view.tiles == ("closed",) * len(TARGETS)
         if self.kind == "resume":
             return view.playable
+        if self.kind == "mode":
+            return view.page is Page.HOME and view.mode == self.cost and view.tickets == self.tickets
         if self.kind == "shot":
             if view.page in (Page.SKIP, Page.RESULT):
                 return self.tiles.count("key") == 1
@@ -167,14 +248,18 @@ class Journal:
             return None
         if not isinstance(value, dict) or value.get("kind") not in (*POINTS, "shot"):
             raise RuntimeError("上次射击记录无法读取。")
-        action = Action(value["kind"], value.get("tickets"), tuple(value.get("tiles", ())), value.get("cell"))
+        action = Action(value["kind"], value.get("tickets"), tuple(value.get("tiles", ())),
+                        value.get("cell"), value.get("cost", 1))
         if action.kind == "shot" and (
             type(action.cell) is not int or not 0 <= action.cell < len(TARGETS)
             or len(action.tiles) != len(TARGETS) or not set(action.tiles) <= set(TILE_LABELS)
             or action.tiles[action.cell] != "closed"
         ):
             raise RuntimeError("上次射击记录不完整。")
-        if action.kind == "start" and (type(action.tickets) is not int or action.tickets <= 0):
+        if action.kind in ("start", "mode") and (
+            action.cost not in MULTIPLIERS or type(action.tickets) is not int
+            or action.tickets < (action.cost if action.kind == "start" else 0)
+        ):
             raise RuntimeError("上次开局票数记录不完整。")
         return action
 
@@ -231,7 +316,7 @@ class DeadShotRun:
         if pending is None:
             return
         entered_and_settled = (view.page is Page.HOME and pending.kind == "start"
-                               and view.tickets == pending.tickets - 1)
+                               and view.tickets == pending.tickets - pending.cost)
         manually_settled = view.page is Page.HOME and pending.kind in ("resume", "shot", "skip")
         entered_and_playable = pending.kind == "start" and view.playable
         if pending.receipt(view) or entered_and_playable or entered_and_settled or manually_settled:
@@ -253,10 +338,15 @@ class DeadShotRun:
             view = self.act(view, Action("shot", tiles=view.tiles, cell=cell), timeout=7)
         return view
 
-    def run(self, total):
+    def run(self, total, cost=1):
         if total < 1:
             raise ValueError("轮数必须大于零。")
-        view = self.observe(self.known, "请打开游戏内的「正中靶心」并选择 ×1，确认票数显示。")
+        if cost not in MULTIPLIERS:
+            raise ValueError("请选择 ×1 或 ×5。")
+        view = self.observe(lambda current: self.known(current) or current.page in (Page.HOME, Page.RESUME),
+                            "未识别到「正中靶心」活动。请打开游戏中的活动页面。")
+        if view.page in (Page.HOME, Page.RESUME) and view.tickets is None:
+            view = self.observe(self.known, "活动已识别，但右上角的神枪券数量未能确认。")
         self.reconcile(view)
         if view.page is not Page.HOME:
             self.report("当前待续局计入第 1 轮。")
@@ -264,13 +354,20 @@ class DeadShotRun:
             balance = view.tickets
             if view.page in (Page.HOME, Page.RESUME):
                 resume = view.page is Page.RESUME
-                needed = total - completed + (0 if resume else 1)
+                needed = (total - completed + (0 if resume else 1)) * cost
                 if balance < needed:
-                    raise RuntimeError(f"剩余 {balance} 张神枪券，这批还需 {needed} 张。")
-                view = self.observe(lambda current: current == view, "活动入口或票数发生变化。")
-                view = self.act(view, Action("resume" if resume else "start", tickets=balance), settle=1.75)
+                    raise RuntimeError(f"剩余 {balance} 张神枪券，×{cost} 这批还需 {needed} 张。")
                 if not resume:
-                    balance -= 1
+                    view = self.observe(lambda current: current.page is Page.HOME
+                                        and current.mode in MULTIPLIERS and current.tickets == balance,
+                                        "活动已识别，但倍率按钮与开局票价未能一致确认。")
+                    if view.mode != cost:
+                        view = self.act(view, Action("mode", tickets=balance, cost=cost))
+                view = self.observe(lambda current: current == view, "活动入口或票数发生变化。")
+                view = self.act(view, Action("resume" if resume else "start", tickets=balance, cost=cost),
+                                settle=1.75)
+                if not resume:
+                    balance -= cost
             view = self.finish_board(view)
             if view.page is Page.SKIP:
                 view = self.act(view, Action("skip"), timeout=8)
@@ -284,7 +381,7 @@ class DeadShotRun:
         self.report(f"已完成 {total} 轮，剩余 {view.tickets} 张神枪券。")
 
 
-def run_bound_dead_shot(adb, identity, total, stop, report, progress):
+def run_bound_dead_shot(adb, identity, total, stop, report, progress, *, cost=1):
     """Call under the standard worker's account lease."""
     index = int(identity.split(":")[1])
     boot = adb._device_boot_id(adb.device)
@@ -306,6 +403,11 @@ def run_bound_dead_shot(adb, identity, total, stop, report, progress):
 
     def tap(view, point, reserve):
         verify()
+        if view.page is Page.HOME and point in (POINTS["start"], POINTS["mode"]):
+            fresh = read()
+            if fresh != view:
+                raise RuntimeError("输入前活动倍率或票数发生变化，已停止。")
+            view = fresh
         if stop.is_set():
             raise InterruptedError()
         x, y = map_content_point(point, CANVAS, view.image)
@@ -317,4 +419,4 @@ def run_bound_dead_shot(adb, identity, total, stop, report, progress):
         def read():
             return vision.read(capture.screenshot(timeout=3))
 
-        DeadShotRun(read, tap, journal, stop, report, progress).run(total)
+        DeadShotRun(read, tap, journal, stop, report, progress).run(total, cost)

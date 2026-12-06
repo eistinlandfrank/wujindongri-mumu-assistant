@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from queue import Empty, SimpleQueue
 
 from PySide6.QtCore import QTimer
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QPlainTextEdit, QProgressBar, QPushButton, QSpinBox, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QPlainTextEdit, QProgressBar, QPushButton, QSpinBox, QVBoxLayout, QWidget
 
 from wjdr_dead_shot import run_bound_dead_shot
 from wjdr_ui_components import Card
@@ -14,6 +14,7 @@ from wjdr_ui_components import Card
 @dataclass
 class ShotProgress:
     total: int
+    cost: int
     messages: SimpleQueue = field(default_factory=SimpleQueue)
     notes: deque = field(default_factory=lambda: deque(maxlen=100))
     completed: int = 0
@@ -44,7 +45,7 @@ class DeadShotUI:
         self.dead_shot_account = QLabel("请选择目标手机")
         self.dead_shot_account.setObjectName("cardTitle")
         layout.addWidget(self.dead_shot_account)
-        instructions = QLabel("在所选账号的游戏里打开「正中靶心」并选择 ×1。已有待续局算在设置的总轮数内。")
+        instructions = QLabel("在所选账号的游戏里打开「正中靶心」。按盘面计轮，待续局计入总轮数。")
         instructions.setObjectName("muted")
         layout.addWidget(instructions)
 
@@ -55,6 +56,13 @@ class DeadShotUI:
         self.dead_shot_rounds.setRange(1, 2_147_483_647)
         rounds_label.setBuddy(self.dead_shot_rounds)
         controls.addWidget(self.dead_shot_rounds)
+        multiplier_label = QLabel("开局倍率")
+        controls.addWidget(multiplier_label)
+        self.dead_shot_multiplier = QComboBox()
+        self.dead_shot_multiplier.addItem("×1 · 1 张/轮", 1)
+        self.dead_shot_multiplier.addItem("×5 · 5 张/轮", 5)
+        multiplier_label.setBuddy(self.dead_shot_multiplier)
+        controls.addWidget(self.dead_shot_multiplier)
         controls.addStretch()
         self.dead_shot_start = QPushButton("开始射击")
         self.dead_shot_start.setObjectName("primaryButton")
@@ -95,6 +103,7 @@ class DeadShotUI:
         self.dead_shot_account.setText(account)
         self.dead_shot_start.setEnabled(bool(item) and not running)
         self.dead_shot_rounds.setEnabled(not running)
+        self.dead_shot_multiplier.setEnabled(not running)
         self.dead_shot_stop.setEnabled(bool(running and run and run.worker is worker))
         self.dead_shot_progress.setRange(0, run.total if run else self.dead_shot_rounds.value())
         self.dead_shot_progress.setValue(run.completed if run else 0)
@@ -109,7 +118,7 @@ class DeadShotUI:
         if not item or (self.worker and self.worker.is_alive()):
             return
         target = self.adb.clone_for_device(item["device"])
-        run = ShotProgress(self.dead_shot_rounds.value())
+        run = ShotProgress(self.dead_shot_rounds.value(), self.dead_shot_multiplier.currentData())
         self._dead_shot_runs[identity] = run
 
         def report(message):
@@ -119,7 +128,7 @@ class DeadShotUI:
         def task():
             try:
                 run_bound_dead_shot(target, identity, run.total, self.stop_event, report,
-                                    lambda completed, _: run.messages.put(completed))
+                                    lambda completed, _: run.messages.put(completed), cost=run.cost)
             except InterruptedError:
                 report("射击已停止。")
             except Exception as exc:
