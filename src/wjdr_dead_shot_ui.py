@@ -45,7 +45,7 @@ class DeadShotUI:
         self.dead_shot_account = QLabel("请选择目标手机")
         self.dead_shot_account.setObjectName("cardTitle")
         layout.addWidget(self.dead_shot_account)
-        instructions = QLabel("在所选账号的游戏里打开「正中靶心」。按盘面计轮，待续局计入总轮数。")
+        instructions = QLabel("在所选账号的游戏里打开「正中靶心」。轮数设为 0 可持续射击，待续局计入轮数。")
         instructions.setObjectName("muted")
         layout.addWidget(instructions)
 
@@ -53,7 +53,9 @@ class DeadShotUI:
         rounds_label = QLabel("总轮数")
         controls.addWidget(rounds_label)
         self.dead_shot_rounds = QSpinBox()
-        self.dead_shot_rounds.setRange(1, 2_147_483_647)
+        self.dead_shot_rounds.setRange(0, 2_147_483_647)
+        self.dead_shot_rounds.setValue(1)
+        self.dead_shot_rounds.setSpecialValueText("持续射击")
         rounds_label.setBuddy(self.dead_shot_rounds)
         controls.addWidget(self.dead_shot_rounds)
         multiplier_label = QLabel("开局倍率")
@@ -105,8 +107,11 @@ class DeadShotUI:
         self.dead_shot_rounds.setEnabled(not running)
         self.dead_shot_multiplier.setEnabled(not running)
         self.dead_shot_stop.setEnabled(bool(running and run and run.worker is worker))
-        self.dead_shot_progress.setRange(0, run.total if run else self.dead_shot_rounds.value())
-        self.dead_shot_progress.setValue(run.completed if run else 0)
+        rounds = run.total if run else self.dead_shot_rounds.value()
+        completed = run.completed if run else 0
+        self.dead_shot_progress.setRange(0, rounds or 1)
+        self.dead_shot_progress.setFormat("已结算 %v / %m 轮" if rounds else f"已结算 {completed} 轮")
+        self.dead_shot_progress.setValue(completed if rounds else int(completed > 0))
         log = "\n".join(run.notes) if run else ""
         if log != self.dead_shot_log.toPlainText():
             self.dead_shot_log.setPlainText(log)

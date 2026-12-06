@@ -3,6 +3,7 @@
 from dataclasses import asdict, dataclass, field, replace
 from enum import Enum
 from hashlib import sha256
+from itertools import count
 import json
 from pathlib import Path
 from random import choice
@@ -277,14 +278,14 @@ class DeadShotVision:
         if title:
             if any(self.entrance_anchor(image, name, .91, 24)
                    for name in ("start", "start5", "start_scaled")):
-                return Reading(Page.HOME, self.balance(image), image=screenshot, mode=self.mode(image))
+                return Reading(Page.HOME, self.visual_balance(image), image=screenshot, mode=self.mode(image))
             if self.entrance_anchor(image, "resume", .92, 16):
-                return Reading(Page.RESUME, self.balance(image), image=screenshot)
+                return Reading(Page.RESUME, self.visual_balance(image), image=screenshot)
 
         if not title and not self.entrance_anchor(image, "title", .81, 23):
             return None
         if self.entrance_anchor(image, "resume", .88, 10):
-            return Reading(Page.RESUME, self.balance(image), image=screenshot)
+            return Reading(Page.RESUME, self.visual_balance(image), image=screenshot)
 
         # Both the multiplier badge and the price must independently match
         # before accepting a weaker title or start button on a scaled display.
@@ -293,7 +294,7 @@ class DeadShotVision:
             return None
         starts = ("start5",) if mode == 5 else ("start", "start_scaled")
         if any(self.entrance_anchor(image, name, .87, 12) for name in starts):
-            return Reading(Page.HOME, self.balance(image), image=screenshot, mode=mode)
+            return Reading(Page.HOME, self.visual_balance(image), image=screenshot, mode=mode)
         return None
 
     def read(self, screenshot):
@@ -394,13 +395,14 @@ class Journal:
 
 
 class DeadShotRun:
-    def __init__(self, read, tap, journal, stop, report, progress):
+    def __init__(self, read, tap, journal, stop, report, progress, *, estimate_balance=None):
         self.read = read
         self.tap = tap
         self.journal = journal
         self.stop = stop
         self.report = report
         self.progress = progress
+        self.estimate_balance = estimate_balance
 
     def check_stop(self):
         if self.stop.is_set():
@@ -445,8 +447,9 @@ class DeadShotRun:
 
         def unchanged_home(current):
             return (pending.kind in ("start", "mode") and current.page is Page.HOME
-                    and current.mode in MULTIPLIERS and pending.tickets is not None
-                    and current.tickets == pending.tickets)
+                    and current.mode in MULTIPLIERS and (
+                        (pending.tickets is not None and current.tickets == pending.tickets)
+                        or (pending.kind == "mode" and None in (pending.tickets, current.tickets))))
 
         # A stopped worker may have left the tap in flight. Use its original
         # acknowledgement window before treating an unchanged home as stale.
@@ -474,7 +477,10 @@ class DeadShotRun:
 
         if unchanged_home(view):
             self.journal.write(None)
-            self.report(f"活动首页仍有 {view.tickets} 张券，已清除上次{ACTION_LABELS[pending.kind]}的待核对记录。")
+            if pending.kind == "mode":
+                self.report("已确认当前倍率，清除上次切换倍率的待核对记录。")
+            else:
+                self.report(f"活动首页仍有 {view.tickets} 张券，已清除上次开局的待核对记录。")
             return view, 0
 
         detail = f"上次{ACTION_LABELS[pending.kind]}回执仍待核对。"
@@ -495,9 +501,17 @@ class DeadShotRun:
             view = self.act(view, Action("shot", tiles=view.tiles, cell=cell), timeout=7)
         return view
 
+    def enough_tickets(self, balance, needed, cost, completed, total):
+        if balance is None or balance >= needed:
+            return True
+        if total:
+            raise RuntimeError(f"剩余 {balance} 张神枪券，×{cost} 这批还需 {needed} 张。")
+        self.report(f"已结算 {completed} 轮，剩余 {balance} 张神枪券，×{cost} 开局需要 {needed} 张。")
+        return False
+
     def run(self, total, cost=1):
-        if total < 1:
-            raise ValueError("轮数必须大于零。")
+        if total < 0:
+            raise ValueError("轮数不能为负数。")
         if cost not in MULTIPLIERS:
             raise ValueError("请选择 ×1 或 ×5。")
         view = self.observe(self.known,
@@ -508,12 +522,14 @@ class DeadShotRun:
         if view.page is not Page.HOME:
             self.report("当前待续局计入第 1 轮。")
         balance = view.tickets
-        for completed in range(settled + 1, total + 1):
+        rounds = range(settled + 1, total + 1) if total else count(settled + 1)
+        for completed in rounds:
             if view.page in (Page.HOME, Page.RESUME):
                 resume = view.page is Page.RESUME
-                needed = (total - completed + (0 if resume else 1)) * cost
-                if balance is not None and balance < needed:
-                    raise RuntimeError(f"剩余 {balance} 张神枪券，×{cost} 这批还需 {needed} 张。")
+                boards_remaining = total - completed + 1 if total else 1
+                needed = (boards_remaining - int(resume)) * cost
+                if not self.enough_tickets(balance, needed, cost, completed - 1, total):
+                    return
                 if not resume:
                     if view.mode is None:
                         view = self.observe(lambda current: current.page is Page.HOME
@@ -523,8 +539,8 @@ class DeadShotRun:
                         view = self.act(view, Action("mode", tickets=view.tickets, cost=cost))
                     if view.tickets is not None and view.tickets != balance:
                         balance = view.tickets
-                        if balance < needed:
-                            raise RuntimeError(f"剩余 {balance} 张神枪券，×{cost} 这批还需 {needed} 张。")
+                        if not self.enough_tickets(balance, needed, cost, completed - 1, total):
+                            return
                     if view.tickets is None:
                         self.report(f"未读到券数，本局按已识别的 ×{cost} 票价预估使用 {cost} 张券。")
                 view = self.act(view, Action("resume" if resume else "start", tickets=view.tickets, cost=cost),
@@ -536,20 +552,29 @@ class DeadShotRun:
                 view = self.act(view, Action("skip"), timeout=8)
                 self.report("已点击跳过动画。")
             self.progress(completed, total)
-            self.report(f"第 {completed}/{total} 轮已结算。")
+            round_label = f"{completed}/{total}" if total else str(completed)
+            self.report(f"第 {round_label} 轮已结算。")
             view = self.observe(lambda current: current.page is Page.RESULT, "结算提示未稳定。",
                                 earliest=time.monotonic() + .75)
             view = self.act(view, Action("exit"))
             if view.tickets is not None:
                 if balance is not None and view.tickets != balance:
-                    raise RuntimeError(f"票数回执不符，预计 {balance} 张，读到 {view.tickets} 张。")
+                    self.report(f"预估余额 {balance} 张，活动首页读到 {view.tickets} 张，按当前券数继续。")
                 balance = view.tickets
         if view.tickets is not None:
             self.report(f"已完成 {total} 轮，剩余 {view.tickets} 张神枪券。")
-        elif balance is not None:
-            self.report(f"已完成 {total} 轮，预估剩余 {balance} 张神枪券。")
         else:
-            self.report(f"已完成 {total} 轮，暂未读取到剩余神枪券数量。")
+            estimate = balance
+            if estimate is None and self.estimate_balance is not None:
+                try:
+                    estimate = self.estimate_balance(view)
+                except Exception:
+                    # Optional OCR cannot change a completed round's status.
+                    estimate = None
+            if estimate is not None:
+                self.report(f"已完成 {total} 轮，预估剩余 {estimate} 张神枪券。")
+            else:
+                self.report(f"已完成 {total} 轮，暂未读取到剩余神枪券数量。")
 
 
 def run_bound_dead_shot(adb, identity, total, stop, report, progress, *, cost=1):
@@ -593,4 +618,11 @@ def run_bound_dead_shot(adb, identity, total, stop, report, progress, *, cost=1)
         def read():
             return vision.read(capture.screenshot(timeout=3))
 
-        DeadShotRun(read, tap, journal, stop, report, progress).run(total, cost)
+        def estimate_balance(view):
+            if stop.is_set():
+                return None
+            viewport = content_viewport(view.image)
+            image = view.image.crop(viewport.box).convert("RGB").resize(CANVAS, Image.Resampling.BICUBIC)
+            return vision.balance(image)
+
+        DeadShotRun(read, tap, journal, stop, report, progress, estimate_balance=estimate_balance).run(total, cost)
