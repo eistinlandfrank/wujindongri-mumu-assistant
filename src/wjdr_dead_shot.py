@@ -254,6 +254,21 @@ class DeadShotVision:
         visual = self.visual_balance(image)
         if visual is not None:
             return visual
+        return self.ocr_balance(image)
+
+    def recovery_balance(self, image):
+        # Outside the normal loop, an old paid action can use a stricter
+        # runner-up margin or optional OCR for an unsupported digit.
+        visual = self.visual_balance(image, min_score=.82, min_gap=.10)
+        if visual is not None:
+            return visual
+        try:
+            return self.ocr_balance(image)
+        except Exception as exc:
+            recognition_trace("OCR", "正中靶心/券数复核", hit=False, error=type(exc).__name__)
+            return None
+
+    def ocr_balance(self, image):
         model = _local_chinese_line()
         if model is None:
             recognition_trace("OCR", "正中靶心/票数", hit=False, reason="本地 OCR 不可用")
@@ -668,9 +683,7 @@ def run_bound_dead_shot(adb, identity, total, stop, report, progress, *, cost=1)
         def recovery_read():
             view = read()
             if view.page is Page.HOME and view.mode in MULTIPLIERS and view.tickets is None:
-                # A slightly softer glyph score is only useful here when the
-                # next-best digit stays well separated and both frames agree.
-                return replace(view, tickets=vision.visual_balance(normalized(view), min_score=.82, min_gap=.10))
+                return replace(view, tickets=vision.recovery_balance(normalized(view)))
             return view
 
         def estimate_balance(view):
