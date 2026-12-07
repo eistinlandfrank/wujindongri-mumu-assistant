@@ -36,8 +36,9 @@ from wjdr_maintenance import active_maintenance
 
 
 APP_NAME = "无尽冬日 MuMu 助手"
-APP_VERSION = "6.0.30"
+APP_VERSION = "6.0.31"
 IMAGE_MATCH_THRESHOLD = 0.85
+MUMU_PORTRAIT_SIZE = (720, 1280)
 GAME_PACKAGE = "com.gof.china"
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 CONFIG_DIR = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "WJDRMuMuAssistant"
@@ -656,7 +657,7 @@ BUILTIN_DAILY_REGULAR_ACTIVITY_BACK_TEMPLATE_NAME = (
     "builtin_daily_regular_activity_back_live.png"
 )
 BUILTIN_DAILY_REGULAR_ACTIVITY_TITLE_TEMPLATE_NAME = (
-    "builtin_daily_regular_activity_title_live.png"
+    "builtin_daily_regular_activity_title_720.png"
 )
 BUILTIN_DAILY_MISSION_GATHER_MEAT_TEMPLATE_NAME = "builtin_daily_mission_gather_meat.png"
 BUILTIN_DAILY_MISSION_GATHER_WOOD_TEMPLATE_NAME = "builtin_daily_mission_gather_wood.png"
@@ -2974,11 +2975,16 @@ def prepare_storage() -> None:
 
 def template_reference_size(template_path: Path) -> tuple[int, int] | None:
     if template_path.name in (
+        Path(BUILTIN_CITY_ALLIANCE_TEMPLATE_ASSET).name,
+        Path(BUILTIN_MUTUAL_ENTRY_TEMPLATE_ASSET).name,
+        Path(BUILTIN_MUTUAL_PAGE_TEMPLATE_ASSET).name,
+        Path(BUILTIN_DAILY_REGULAR_ACTIVITY_TITLE_ASSET).name,
+        BUILTIN_DAILY_REGULAR_ACTIVITY_TITLE_TEMPLATE_NAME,
+    ):
+        return MUMU_PORTRAIT_SIZE
+    if template_path.name in (
         BUILTIN_ALL_HELP_TEMPLATE_NAME,
         BUILTIN_HELP_TEMPLATE_NAME,
-        BUILTIN_MUTUAL_PAGE_TEMPLATE_ASSET,
-        BUILTIN_MUTUAL_ENTRY_TEMPLATE_ASSET,
-        BUILTIN_CITY_ALLIANCE_TEMPLATE_ASSET,
     ):
         return BUILTIN_HELP_REFERENCE_SIZE
     if template_path.name in {
@@ -6653,9 +6659,9 @@ def match_daily_city_alliance_entry(
         max(0.86, float(threshold) - 0.04),
         template_reference_size(asset),
         (
-            viewport.left + round(viewport.width * 0.48),
-            viewport.top + round(viewport.height * 0.74),
-            viewport.left + round(viewport.width * 0.94),
+            viewport.left + round(viewport.width * 0.68),
+            viewport.top + round(viewport.height * 0.93),
+            viewport.left + round(viewport.width * 0.84),
             viewport.bottom,
         ),
     )
@@ -12068,7 +12074,7 @@ def detect_alliance_page(
         mutual_page,
         page_threshold,
         template_reference_size(mutual_page),
-        _relative_region(screenshot, 0.0, 0.0, 0.52, 0.16),
+        _relative_region(screenshot, 0.08, 0.0, 0.36, 0.065),
     ) if mutual_page.is_file() else (None, 0.0)
     all_help, all_help_score = match_all_help_button(screenshot, threshold)
     # A green button without the mutual-help title is not enough to permit a
@@ -12084,7 +12090,7 @@ def detect_alliance_page(
         mutual_entry,
         page_threshold,
         template_reference_size(mutual_entry),
-        _relative_region(screenshot, 0.42, 0.56, 1.0, 0.98),
+        _relative_region(screenshot, 0.69, 0.78, 0.95, 0.89),
     ) if mutual_entry.is_file() else (None, 0.0)
     if entry_point:
         return AlliancePageMatch(AlliancePage.ALLIANCE_HOME, entry_point, entry_score)
@@ -12095,7 +12101,7 @@ def detect_alliance_page(
         city_entry,
         page_threshold,
         template_reference_size(city_entry),
-        _relative_region(screenshot, 0.52, 0.74, 0.94, 1.0),
+        _relative_region(screenshot, 0.68, 0.93, 0.84, 1.0),
     ) if city_entry.is_file() else (None, 0.0)
     if city_point:
         return AlliancePageMatch(AlliancePage.CITY, city_point, city_score)
