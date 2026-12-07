@@ -17,6 +17,7 @@ import numpy as np
 from PIL import Image
 
 from wjdr_backend import (
+    IMAGE_MATCH_THRESHOLD,
     CONFIG_DIR, BeastRallyState, _atomic_json_write, _serialized_account_write,
     content_viewport, map_content_point, match_beast_rally_formation_controls,
     read_daily_gather_formation_capacity, resource_path,
@@ -290,7 +291,7 @@ def bear_presets(strip, *, top=0, allow_warning=False):
     for template in _preset_templates():
         height, width = template.shape
         scores = cv2.matchTemplate(mask, template, cv2.TM_CCOEFF_NORMED)
-        for y, x in zip(*np.where(scores >= 0.82)):
+        for y, x in zip(*np.where(scores >= IMAGE_MATCH_THRESHOLD)):
             candidates.append((float(scores[y, x]), int(x + width * 0.46), int(y + height // 2)))
     found = []
     occupied = []
@@ -321,7 +322,7 @@ def _template(name):
 def _detail_title_visible(image):
     header = np.asarray(image.crop((66, 6, 285, 100)))
     template = _template("bear_rally_title")
-    return cv2.matchTemplate(header, template, cv2.TM_CCOEFF_NORMED).max() >= 0.89
+    return cv2.matchTemplate(header, template, cv2.TM_CCOEFF_NORMED).max() >= IMAGE_MATCH_THRESHOLD
 
 
 class PageTimeout(ValueError):

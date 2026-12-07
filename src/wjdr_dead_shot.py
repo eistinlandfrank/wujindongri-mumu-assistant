@@ -13,7 +13,7 @@ import cv2
 import numpy as np
 from PIL import Image, ImageChops, ImageStat
 
-from wjdr_backend import CONFIG_DIR, GAME_PACKAGE, _atomic_json_write, content_viewport, map_content_point, resource_path
+from wjdr_backend import CONFIG_DIR, GAME_PACKAGE, IMAGE_MATCH_THRESHOLD, _atomic_json_write, content_viewport, map_content_point, resource_path
 from wjdr_fortress_ocr import _local_chinese_line
 from wjdr_mumu_ipc import RouteCapture
 from wjdr_recognition_debug import ocr_trace, operation_trace, recognition_debug_enabled, recognition_trace
@@ -149,10 +149,10 @@ class DeadShotVision:
             probe = sample if scale == 1 else sample.resize(size, Image.Resampling.BICUBIC)
             scores = cv2.matchTemplate(pixels, np.asarray(probe), cv2.TM_CCOEFF_NORMED)
             _, score, _, (x, y) = cv2.minMaxLoc(scores)
-            actual_error = difference(region.crop((x, y, x + size[0], y + size[1])), probe) if score >= correlation else None
+            actual_error = difference(region.crop((x, y, x + size[0], y + size[1])), probe) if score >= IMAGE_MATCH_THRESHOLD else None
             hit = actual_error is not None and actual_error < error
             if debugging:
-                recognition_trace("识图", f"正中靶心/{name}", score=round(score, 4), min_score=correlation,
+                recognition_trace("识图", f"正中靶心/{name}", score=round(score, 4), min_score=IMAGE_MATCH_THRESHOLD,
                                   difference=round(actual_error, 4) if actual_error is not None else None,
                                   max_difference=error, scale=scale, region=box, hit=hit, canvas=CANVAS)
             if hit:
@@ -186,8 +186,8 @@ class DeadShotVision:
             probe = template if scale == 1 else cv2.resize(template, size, interpolation=cv2.INTER_NEAREST_EXACT)
             scores = cv2.matchTemplate(pixels, probe, cv2.TM_CCOEFF_NORMED)
             score = float(scores.max())
-            hit = score >= minimum_score
-            recognition_trace("识图", f"正中靶心/{name} 对齐", score=round(score, 4), min_score=minimum_score,
+            hit = score >= IMAGE_MATCH_THRESHOLD
+            recognition_trace("识图", f"正中靶心/{name} 对齐", score=round(score, 4), min_score=IMAGE_MATCH_THRESHOLD,
                               scale=scale, region=box, hit=hit, canvas=CANVAS)
             if hit:
                 return True
@@ -241,10 +241,10 @@ class DeadShotVision:
                 scores[digit] = max(scores.get(digit, 0), score)
             best, second = sorted(scores, key=scores.get, reverse=True)[:2]
             gap = scores[best] - scores[second]
-            min_gap = .10 if scores[best] < .83 else .08
-            hit = scores[best] >= .80 and gap >= min_gap
+            min_gap = .10 if scores[best] < IMAGE_MATCH_THRESHOLD + .03 else .08
+            hit = scores[best] >= IMAGE_MATCH_THRESHOLD and gap >= min_gap
             recognition_trace("识图", "正中靶心/票数字形", digit=best, score=round(scores[best], 4),
-                              min_score=.80, alternate=second, gap=round(gap, 4), min_gap=min_gap, hit=hit,
+                              min_score=IMAGE_MATCH_THRESHOLD, alternate=second, gap=round(gap, 4), min_gap=min_gap, hit=hit,
                               region=TICKET_BOX)
             if not hit:
                 return None

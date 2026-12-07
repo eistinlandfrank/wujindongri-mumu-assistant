@@ -43,6 +43,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
 )
 from wjdr_backend import (
+    IMAGE_MATCH_THRESHOLD,
     _arena_numeric_reading,
     _match_daily_mission_go_control,
     AdbError,
@@ -227,7 +228,7 @@ class DailyController:
         duration = self.daily_duration_spin.value()
         guard = self.daily_guard_check.isChecked()
         collect_alliance_chests = self.daily_alliance_chests_check.isChecked()
-        threshold = 0.90
+        threshold = IMAGE_MATCH_THRESHOLD
 
         def job() -> None:
             interval = configured_daily_interval

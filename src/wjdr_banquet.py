@@ -10,7 +10,7 @@ import cv2
 import numpy as np
 from PIL import Image, ImageOps
 
-from wjdr_backend import CONFIG_DIR, GAME_PACKAGE, content_viewport, map_content_point, resource_path
+from wjdr_backend import CONFIG_DIR, GAME_PACKAGE, IMAGE_MATCH_THRESHOLD, content_viewport, map_content_point, resource_path
 from wjdr_daily_timer import consistent_countdown, parse_countdown_text
 from wjdr_fortress_ocr import _local_chinese_line
 from wjdr_recognition_debug import ocr_trace, recognition_trace
@@ -43,10 +43,10 @@ class BanquetVision:
         return cv2.matchTemplate(pixels[top:bottom, left:right], self.templates[name],
                                  cv2.TM_CCOEFF_NORMED)
 
-    def match(self, pixels, name, box, threshold=.94):
+    def match(self, pixels, name, box):
         score = float(self.scores(pixels, name, box).max())
-        hit = score >= threshold
-        recognition_trace("识图", f"盛宴殿堂/{name}", score=round(score, 4), min_score=threshold,
+        hit = score >= IMAGE_MATCH_THRESHOLD
+        recognition_trace("识图", f"盛宴殿堂/{name}", score=round(score, 4), min_score=IMAGE_MATCH_THRESHOLD,
                           region=box, canvas=REFERENCE, hit=hit)
         return hit
 
@@ -55,14 +55,14 @@ class BanquetVision:
         if not self.world(pixels):
             return None
         icon_box = (475, 938, 529, 965)
-        if not any(self.match(pixels, name, icon_box, .88)
+        if not any(self.match(pixels, name, icon_box)
                    for name in ("icon", "icon_no_badge")):
             return None
         red, green, blue = pixels[919:925, 522:528].transpose(2, 0, 1)
         return bool(np.mean((red >= 240) & (green <= 60) & (blue <= 70)) >= .80)
 
     def world(self, pixels):
-        return self.match(pixels, "world", (573, 1112, 623, 1147), .88)
+        return self.match(pixels, "world", (573, 1112, 623, 1147))
 
     def meal_card(self, pixels):
         return self.world(pixels) and all(self.match(pixels, name, box) for name, box in (
@@ -76,14 +76,14 @@ class BanquetVision:
         count = 0
         while True:
             row, col = np.unravel_index(scores.argmax(), scores.shape)
-            if scores[row, col] < .91:
+            if scores[row, col] < IMAGE_MATCH_THRESHOLD:
                 break
             count += 1
             scores[max(0, row - 24):row + 25, :] = -1
         return count
 
     def meal_finished(self, pixels):
-        return self.match(pixels, "meal_finished", (298, 574, 354, 608), .91)
+        return self.match(pixels, "meal_finished", (298, 574, 354, 608))
 
     def countdown(self, pixels, frame=None):
         reader = _local_chinese_line()

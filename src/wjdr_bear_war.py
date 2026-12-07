@@ -6,6 +6,8 @@ import re
 import time
 
 import cv2
+
+from wjdr_backend import IMAGE_MATCH_THRESHOLD
 import numpy as np
 
 from wjdr_bear import (
@@ -32,7 +34,7 @@ def world_entry(image):
     source = _template("bear_world_rally")
     scores = cv2.matchTemplate(area, source, cv2.TM_CCOEFF_NORMED)
     _, score, _, (x, y) = cv2.minMaxLoc(scores)
-    if score < 0.86:
+    if score < IMAGE_MATCH_THRESHOLD:
         return None
     return box[0] + x + source.shape[1] // 2, box[1] + y + source.shape[0] // 2
 
@@ -44,7 +46,7 @@ def green_plus(image, name_y):
     tile = _template("bear_war_join_green")
     scores = cv2.matchTemplate(rgb, tile, cv2.TM_CCOEFF_NORMED)
     _, score, _, (x, y) = cv2.minMaxLoc(scores)
-    if score < 0.86:
+    if score < IMAGE_MATCH_THRESHOLD:
         return None
     h, w = tile.shape[:2]
     r, g, b = rgb[y:y+h, x:x+w].astype(np.int16).transpose(2, 0, 1)

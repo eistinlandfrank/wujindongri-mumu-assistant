@@ -25,8 +25,10 @@ def _asset(name: str) -> np.ndarray:
 
 
 def _find(image: Image.Image, name: str, region: tuple[float, float, float, float],
-          minimum: float = 0.96, max_difference: float = 12.0) -> tuple[tuple[int, int] | None, float]:
+          max_difference: float = 12.0) -> tuple[tuple[int, int] | None, float]:
     """Match in game-content pixels; colour check excludes grey variants."""
+    from wjdr_backend import IMAGE_MATCH_THRESHOLD
+
     width, height = image.size
     if width < 400 or height < 700 or abs(width / height - 1035 / 1841) > 0.025:
         return None, 0.0
@@ -41,15 +43,15 @@ def _find(image: Image.Image, name: str, region: tuple[float, float, float, floa
         return None, 0.0
     result = cv2.matchTemplate(source, template, cv2.TM_CCOEFF_NORMED)
     _, score, _, pos = cv2.minMaxLoc(result)
-    if score < minimum:
-        recognition_trace("识图", name, score=round(score, 4), min_score=minimum,
+    if score < IMAGE_MATCH_THRESHOLD:
+        recognition_trace("识图", name, score=round(score, 4), min_score=IMAGE_MATCH_THRESHOLD,
                           region=(left, top, right, bottom), hit=False)
         return None, float(score)
     x, y = pos
     patch = source[y:y + size[1], x:x + size[0]]
     error = float(np.mean(np.abs(patch.astype(np.float32) - template.astype(np.float32))))
     hit = not error > max_difference
-    recognition_trace("识图", name, score=round(score, 4), min_score=minimum, difference=round(error, 4),
+    recognition_trace("识图", name, score=round(score, 4), min_score=IMAGE_MATCH_THRESHOLD, difference=round(error, 4),
                       max_difference=max_difference, region=(left, top, right, bottom), hit=hit)
     if not hit:
         return None, float(score)
@@ -73,7 +75,7 @@ def _normal_resource_label(image: Image.Image, threshold: float, asset: str) -> 
     from wjdr_backend import content_viewport
 
     blue, blue_score = _find(image, asset,
-                             (.45, .68, 1.0, .91), minimum=.94, max_difference=20.0)
+                             (.45, .68, 1.0, .91), max_difference=20.0)
     yellow, yellow_score = _match_daily_task_template(
         image, BUILTIN_DAILY_ALLIANCE_DIAMOND_DONATE_ASSET,
         BUILTIN_DAILY_ALLIANCE_DIAMOND_DONATE_TEMPLATE_NAME,
@@ -160,7 +162,7 @@ def intel_coloured_candidates(image: Image.Image) -> list[tuple[str, str, tuple[
         image = image.resize((720, round(image.height * 720 / image.width)), Image.Resampling.LANCZOS)
     found = []
     for colour, kind, asset in probes:
-        point, score = _find(image, asset, (.05, .15, .95, .75), minimum=.945, max_difference=20.0)
+        point, score = _find(image, asset, (.05, .15, .95, .75), max_difference=20.0)
         if point is not None:
             point = (round(point[0] * original_size[0] / image.width),
                      round(point[1] * original_size[1] / image.height))
@@ -199,7 +201,7 @@ def expedition_claim(image: Image.Image) -> tuple[tuple[int, int] | None, float]
     # animated background. Colour remains a separate proof against grey or
     # paid controls, and the header constrains the page.
     point, score = _find(image, "daily_expedition_claim_text.png", (0.70, 0.50, 0.99, 0.75),
-                         minimum=0.93, max_difference=35.0)
+                         max_difference=35.0)
     if point:
         x, y = point
         rx, ry = round(image.width * .045), round(image.height * .018)

@@ -11,6 +11,7 @@ import numpy as np
 from PIL import Image, ImageOps
 
 from wjdr_backend import (
+    IMAGE_MATCH_THRESHOLD,
     match_beast_rally_progress_sidebar_expanded, match_beast_rally_world_search,
     resource_path,
 )
@@ -151,7 +152,7 @@ def named_formations(image, ocr, wanted):
         scores = cv2.matchTemplate(white, flag, cv2.TM_CCOEFF_NORMED)
         for _ in range(8):
             _, score, _, (x, y) = cv2.minMaxLoc(scores)
-            if score < 0.87:
+            if score < IMAGE_MATCH_THRESHOLD:
                 break
             center = left + x + flag.shape[1] // 2
             matches.append((score, center, top + y, scale))

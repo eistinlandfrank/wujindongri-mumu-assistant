@@ -20,6 +20,7 @@ import numpy as np
 from PIL import Image, ImageOps
 
 from wjdr_backend import (
+    IMAGE_MATCH_THRESHOLD,
     AdbError, CONFIG_DIR, _atomic_json_write, _serialized_account_write,
     content_viewport, map_content_point, resource_path,
 )
@@ -594,10 +595,10 @@ def fortress_tab_point(image: Image.Image, lines: list[dict]) -> tuple[int, int]
             mask=np.ascontiguousarray(template[:, :, 3]),
         )
         scores[~np.isfinite(scores)] = 1
-        score, _, (x, y), _ = cv2.minMaxLoc(scores)
-        if score <= 0.115:
+        error, _, (x, y), _ = cv2.minMaxLoc(scores)
+        if 1.0 - error >= IMAGE_MATCH_THRESHOLD:
             scores[:, max(0, x - template.shape[1] // 2):x + template.shape[1] // 2] = 1
-            if float(scores.min()) - score >= 0.06:
+            if float(scores.min()) - error >= 0.06:
                 return left + x + template.shape[1] // 2, top + y + 33
     points = []
     for line in lines:
@@ -976,7 +977,7 @@ def _target_kind(image: Image.Image, left: int) -> str | None:
         for kind, artwork in _target_art().items()
     ), reverse=True)
     score, kind = scores[0]
-    return kind if score > 0.90 and score - scores[1][0] > 0.13 else None
+    return kind if score >= IMAGE_MATCH_THRESHOLD and score - scores[1][0] > 0.13 else None
 
 
 def _target_number(white, ocr) -> int | None:
@@ -1140,7 +1141,7 @@ def _visible_registration_cards(image: Image.Image, ocr):
     cards = []
     for kind, matches in scores.items():
         other = scores["要塞" if kind == "堡垒" else "堡垒"]
-        peaks = np.flatnonzero((matches > .90) & (matches - other > .13))
+        peaks = np.flatnonzero((matches >= IMAGE_MATCH_THRESHOLD) & (matches - other > .13))
         while peaks.size:
             peak = int(peaks[np.argmax(matches[peaks])])
             left = first + peak
@@ -1257,7 +1258,7 @@ def _match_fortress_ui_template(image, box, template):
     region = np.asarray(image.crop(box).convert("L"))
     scores = cv2.matchTemplate(region, template, cv2.TM_CCOEFF_NORMED)
     _, score, _, (x, y) = cv2.minMaxLoc(scores)
-    return (box[0] + x, box[1] + y) if score >= 0.82 else None
+    return (box[0] + x, box[1] + y) if score >= IMAGE_MATCH_THRESHOLD else None
 
 
 def _picture_matches(image, name, box):

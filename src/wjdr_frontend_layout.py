@@ -23,7 +23,6 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSizePolicy,
-    QSlider,
     QSpinBox,
     QStackedWidget,
     QToolButton,
@@ -34,6 +33,7 @@ from wjdr_backend import (
     APP_NAME,
     APP_VERSION,
     CONFIG_DIR,
+    IMAGE_MATCH_THRESHOLD,
     resource_path,
 )
 from wjdr_ui_appearance import APPEARANCE_MODES, THEMES, ApplicationAppearance
@@ -423,14 +423,10 @@ class FrontendLayout(BanquetUI, DeadShotUI):
         form.addSpacing(12)
         form.addWidget(self._field_label("相似度阈值"))
         threshold_row = QHBoxLayout()
-        self.threshold_slider = QSlider(Qt.Orientation.Horizontal)
-        self.threshold_slider.setRange(70, 99)
-        self.threshold_slider.setValue(88)
-        self.threshold_value = QLabel("0.88")
+        self.threshold_value = QLabel(f"{IMAGE_MATCH_THRESHOLD:.2f}")
         self.threshold_value.setObjectName("valuePill")
-        self.threshold_slider.valueChanged.connect(lambda value: self.threshold_value.setText(f"{value / 100:.2f}"))
-        threshold_row.addWidget(self.threshold_slider, 1)
         threshold_row.addWidget(self.threshold_value)
+        threshold_row.addStretch(1)
         form.addLayout(threshold_row)
         form.addSpacing(12)
         fixed = QLabel("固定坐标（可选）")
@@ -1102,9 +1098,6 @@ class FrontendLayout(BanquetUI, DeadShotUI):
             QScrollBar:vertical {{ width: 10px; background: transparent; margin: 4px 0; }}
             QScrollBar::handle:vertical {{ background: {colors['scrollbar']}; border-radius: 5px; min-height: 30px; }}
             QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
-            QSlider::groove:horizontal {{ height: 5px; background: {colors['border']}; border-radius: 2px; }}
-            QSlider::sub-page:horizontal {{ background: {colors['blue']}; border-radius: 2px; }}
-            QSlider::handle:horizontal {{ background: {colors['surface']}; border: 2px solid {colors['blue']}; width: 16px; margin: -6px 0; border-radius: 8px; }}
             """
         )
 

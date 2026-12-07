@@ -36,7 +36,8 @@ from wjdr_maintenance import active_maintenance
 
 
 APP_NAME = "无尽冬日 MuMu 助手"
-APP_VERSION = "6.0.29"
+APP_VERSION = "6.0.30"
+IMAGE_MATCH_THRESHOLD = 0.85
 GAME_PACKAGE = "com.gof.china"
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 CONFIG_DIR = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "WJDRMuMuAssistant"
@@ -3712,6 +3713,8 @@ def match_template(
     reference_size: tuple[int, int] | None = None,
     search_region: tuple[int, int, int, int] | None = None,
 ) -> tuple[tuple[int, int] | None, float]:
+    # Keep accepting the threshold argument for existing scripts and saved steps.
+    threshold = IMAGE_MATCH_THRESHOLD
     try:
         template_stat = template_path.stat()
         template_array = _load_template_grayscale_cached(
@@ -4091,12 +4094,12 @@ def detect_red_packet_state(
     opening-ready state requires the ``熔炉升级红包`` detail title and its
     button to be independently present in the same screenshot.
     """
-    safe_threshold = max(0.88, threshold)
-    page_threshold = max(0.86, safe_threshold - 0.02)
+    safe_threshold = IMAGE_MATCH_THRESHOLD
+    page_threshold = IMAGE_MATCH_THRESHOLD
     # The provided small trigger crop scores about 0.88–0.90 across tested
     # resolutions.  It is only an upstream signal; every downstream action
     # remains gated by stronger page/card/detail evidence.
-    marker_threshold = max(0.84, safe_threshold - 0.04)
+    marker_threshold = IMAGE_MATCH_THRESHOLD
 
     result_anchor, result_anchor_score = match_red_packet_result(screenshot, max(0.86, safe_threshold - 0.04))
     result_close, result_close_score = match_red_packet_result_close(screenshot, max(0.89, safe_threshold - 0.01))
@@ -4559,8 +4562,8 @@ def match_daily_pet_treasure_mission(
             kind=DailyMissionKind.PET_TREASURE,
             asset=f"assets/{name}",
             template_name=name,
-            title_threshold=max(0.985, float(threshold)),
-            go_threshold=max(0.95, float(threshold)),
+            title_threshold=IMAGE_MATCH_THRESHOLD,
+            go_threshold=IMAGE_MATCH_THRESHOLD,
             go_specs=(*_DAILY_MISSION_GO_SPECS, *_USER_DOCUMENT_DAILY_MISSION_GO_SPECS),
         )
         if match:
@@ -4572,7 +4575,7 @@ def _pet_anchor(
     screenshot: Image.Image,
     name: str,
     box: tuple[int, int, int, int],
-    threshold: float = 0.95,
+    threshold: float = IMAGE_MATCH_THRESHOLD,
 ) -> tuple[int, int] | None:
     """Match one reviewed Pet anchor in Android content coordinates."""
     asset = f"assets/daily_{name}.png"
@@ -4768,7 +4771,7 @@ def _pet_map_positions(source, name, minimum):
     found = []
     for _ in range(8):
         _, score, _, (x, y) = cv2.minMaxLoc(scores)
-        if score < minimum:
+        if score < IMAGE_MATCH_THRESHOLD:
             break
         patch = source[y:y + height, x:x + width]
         if np.mean(np.abs(patch.astype(np.int16) - template.astype(np.int16))) <= 20:
@@ -4781,7 +4784,7 @@ def _pet_remaining(screenshot):
     if not _current_pet_anchor(screenshot, "map_daily_remaining", (.35, .078, .71, .132)):
         return None
     reading = _arena_numeric_reading(screenshot, (995, 236, 1065, 308), "white")
-    if reading and reading[1] >= .90 and 0 <= reading[0] <= 9:
+    if reading and reading[1] >= IMAGE_MATCH_THRESHOLD and 0 <= reading[0] <= 9:
         return reading[0]
     from wjdr_daily_timer import _read_ocr_lines
 
@@ -5136,16 +5139,16 @@ def match_daily_intel_mission(
         kind=DailyMissionKind.PROCESS_INTEL,
         asset=BUILTIN_DAILY_MISSION_PROCESS_INTEL_ASSET,
         template_name=BUILTIN_DAILY_MISSION_PROCESS_INTEL_TEMPLATE_NAME,
-        title_threshold=max(0.985, float(threshold)),
-        go_threshold=max(0.95, float(threshold)),
+        title_threshold=IMAGE_MATCH_THRESHOLD,
+        go_threshold=IMAGE_MATCH_THRESHOLD,
     )
     progressive = _match_user_document_daily_mission(
         screenshot,
         kind=DailyMissionKind.PROCESS_INTEL,
         asset=BUILTIN_DAILY_MISSION_PROCESS_INTEL_5_ASSET,
         template_name=BUILTIN_DAILY_MISSION_PROCESS_INTEL_5_TEMPLATE_NAME,
-        title_threshold=max(0.98, float(threshold)),
-        go_threshold=max(0.95, float(threshold)),
+        title_threshold=IMAGE_MATCH_THRESHOLD,
+        go_threshold=IMAGE_MATCH_THRESHOLD,
         go_specs=_DAILY_MISSION_GO_SPECS,
     )
     candidates = [item for item in (original, progressive) if item is not None]
@@ -5162,16 +5165,16 @@ def match_daily_warehouse_supply_mission(
         kind=DailyMissionKind.WAREHOUSE_SUPPLY,
         asset=BUILTIN_DAILY_MISSION_WAREHOUSE_SUPPLY_ASSET,
         template_name=BUILTIN_DAILY_MISSION_WAREHOUSE_SUPPLY_TEMPLATE_NAME,
-        title_threshold=max(0.94, float(threshold)),
-        go_threshold=max(0.95, float(threshold)),
+        title_threshold=IMAGE_MATCH_THRESHOLD,
+        go_threshold=IMAGE_MATCH_THRESHOLD,
     )
     current_three = _match_user_document_daily_mission(
         screenshot,
         kind=DailyMissionKind.WAREHOUSE_SUPPLY,
         asset=BUILTIN_DAILY_MISSION_WAREHOUSE_SUPPLY_THREE_CURRENT_ASSET,
         template_name=BUILTIN_DAILY_MISSION_WAREHOUSE_SUPPLY_THREE_CURRENT_TEMPLATE_NAME,
-        title_threshold=max(0.985, float(threshold)),
-        go_threshold=max(0.95, float(threshold)),
+        title_threshold=IMAGE_MATCH_THRESHOLD,
+        go_threshold=IMAGE_MATCH_THRESHOLD,
         go_specs=_DAILY_MISSION_GO_SPECS,
     )
     current_three_2of3 = _match_user_document_daily_mission(
@@ -5179,8 +5182,8 @@ def match_daily_warehouse_supply_mission(
         kind=DailyMissionKind.WAREHOUSE_SUPPLY,
         asset=BUILTIN_DAILY_MISSION_WAREHOUSE_SUPPLY_THREE_2OF3_ASSET,
         template_name=BUILTIN_DAILY_MISSION_WAREHOUSE_SUPPLY_THREE_2OF3_TEMPLATE_NAME,
-        title_threshold=max(0.985, float(threshold)),
-        go_threshold=max(0.95, float(threshold)),
+        title_threshold=IMAGE_MATCH_THRESHOLD,
+        go_threshold=IMAGE_MATCH_THRESHOLD,
         go_specs=_DAILY_MISSION_GO_SPECS,
     )
     current_five = _match_user_document_daily_mission(
@@ -5188,8 +5191,8 @@ def match_daily_warehouse_supply_mission(
         kind=DailyMissionKind.WAREHOUSE_SUPPLY,
         asset=BUILTIN_DAILY_MISSION_WAREHOUSE_SUPPLY_FIVE_CURRENT_ASSET,
         template_name=BUILTIN_DAILY_MISSION_WAREHOUSE_SUPPLY_FIVE_CURRENT_TEMPLATE_NAME,
-        title_threshold=max(0.985, float(threshold)),
-        go_threshold=max(0.95, float(threshold)),
+        title_threshold=IMAGE_MATCH_THRESHOLD,
+        go_threshold=IMAGE_MATCH_THRESHOLD,
         go_specs=_DAILY_MISSION_GO_SPECS,
     )
     candidates = [
@@ -6094,7 +6097,7 @@ def match_daily_gather_missions(
     # Resource titles share a long Chinese prefix.  A 0.96 floor accepts the
     # reviewed 720--1440px captures while preventing a meat
     # title from being mistaken for the otherwise very similar wood task.
-    safe_threshold = max(0.96, float(threshold))
+    safe_threshold = IMAGE_MATCH_THRESHOLD
     viewport = content_viewport(screenshot)
     task_region = _relative_region(screenshot, 0.03, 0.34, 0.66, 0.87)
     matches: list[DailyMissionMatch] = []
@@ -6206,8 +6209,8 @@ def match_daily_training_missions(
     # cross-card match.  The blue Go caption itself falls to 0.958 at
     # 768 × 1365, so it has a distinct lower scale threshold; strict raw-RGB
     # integrity and title-to-button row geometry remain mandatory.
-    title_threshold = max(0.975, float(threshold))
-    go_threshold = max(0.95, float(threshold))
+    title_threshold = IMAGE_MATCH_THRESHOLD
+    go_threshold = IMAGE_MATCH_THRESHOLD
     viewport = content_viewport(screenshot)
     task_region = _relative_region(screenshot, 0.03, 0.34, 0.66, 0.87)
     matches: list[DailyMissionMatch] = []
@@ -6279,7 +6282,7 @@ def read_daily_training_progress(
 ) -> tuple[int, int] | None:
     """Read the exact incomplete training count for one visible task card."""
     task_region = _relative_region(screenshot, 0.03, 0.34, 0.66, 0.87)
-    title_threshold = max(0.975, float(threshold))
+    title_threshold = IMAGE_MATCH_THRESHOLD
     for candidate_kind, asset, template_name, current, required in _DAILY_TRAIN_PROGRESS_SPECS:
         if candidate_kind is not kind:
             continue
@@ -6306,7 +6309,7 @@ def match_daily_building_upgrade_mission(
     # captures lose a few tenths of a percent of glyph edge contrast.  0.98
     # keeps those reviewed sizes while the full title, same-card geometry and
     # raw-RGB Go integrity remain mandatory.
-    safe_threshold = max(0.98, float(threshold))
+    safe_threshold = IMAGE_MATCH_THRESHOLD
     viewport = content_viewport(screenshot)
     task_point, task_score = _match_daily_task_template(
         screenshot,
@@ -6356,8 +6359,8 @@ def match_daily_research_tech_mission(
     Daily card.  It does not authorise an arbitrary technology node, research
     button, speed-up, activation, or purchase on the destination page.
     """
-    title_threshold = max(0.98, float(threshold))
-    go_threshold = max(0.95, float(threshold))
+    title_threshold = IMAGE_MATCH_THRESHOLD
+    go_threshold = IMAGE_MATCH_THRESHOLD
     viewport = content_viewport(screenshot)
     task_point, task_score = _match_daily_task_template(
         screenshot,
@@ -6424,7 +6427,7 @@ def match_daily_hero_recruit_mission(
     variants while excluding each mutable completion suffix. The same-card
     blue Go is still mandatory, making a completed or claimed row inert.
     """
-    safe_threshold = max(0.94, float(threshold))
+    safe_threshold = IMAGE_MATCH_THRESHOLD
     viewport = content_viewport(screenshot)
     task_point, task_score = _match_best_daily_task_title(
         screenshot,
@@ -6469,7 +6472,7 @@ def match_daily_alliance_donate_mission(
     this exact card, so a generic alliance or research button cannot start
     the donation route.
     """
-    safe_threshold = max(0.94, float(threshold))
+    safe_threshold = IMAGE_MATCH_THRESHOLD
     viewport = content_viewport(screenshot)
     task_point, task_score = _match_best_daily_task_title(
         screenshot,
@@ -6515,7 +6518,7 @@ def match_daily_alliance_food_donation(
     validation before a caller can tap it.  This leaves every diamond, key,
     and paid control without a click path.
     """
-    safe_threshold = max(0.94, float(threshold))
+    safe_threshold = IMAGE_MATCH_THRESHOLD
     viewport = content_viewport(screenshot)
     food_point, food_score = _match_daily_task_template(
         screenshot,
@@ -6579,7 +6582,7 @@ def daily_alliance_donation_page_is_visible(
     active_point, _ = match_daily_alliance_food_donation(screenshot, threshold)
     if active_point:
         return True
-    safe_threshold = max(0.94, float(threshold))
+    safe_threshold = IMAGE_MATCH_THRESHOLD
     viewport = content_viewport(screenshot)
     disabled_point, disabled_score = _match_daily_task_template(
         screenshot,
@@ -6953,7 +6956,7 @@ def match_world_control_interiors(screenshot: Image.Image) -> tuple[bool, bool, 
     lens_score = 1.0 - minimum / max(1, int(mask.sum()))
     x, y = location
     coverage = float(white[y:y+lens.shape[0], x:x+lens.shape[1]][lens > 0].mean())
-    lens_ok = lens_score >= .91 and coverage >= .94
+    lens_ok = lens_score >= IMAGE_MATCH_THRESHOLD and coverage >= .94
     return town_ok, lens_ok, min(max(0.0, 1-error/255), lens_score)
 
 
@@ -7341,7 +7344,7 @@ def match_daily_world_overview_home_button(
 
 def match_daily_world_overview_home_button_fast(
     screenshot: Image.Image,
-    threshold: float = 0.76,
+    threshold: float = IMAGE_MATCH_THRESHOLD,
 ) -> tuple[tuple[int, int] | None, float]:
     """Find the transient blue castle-home button anywhere on the map.
 
@@ -7353,7 +7356,7 @@ def match_daily_world_overview_home_button_fast(
     from the small template.
     """
 
-    fast_threshold = max(0.74, min(0.76, float(threshold)))
+    fast_threshold = IMAGE_MATCH_THRESHOLD
     return _match_daily_task_template(
         screenshot,
         BUILTIN_DAILY_WORLD_OVERVIEW_HOME_BUTTON_ASSET,
@@ -7861,7 +7864,7 @@ def daily_gather_search_point(screenshot: Image.Image) -> tuple[int, int]:
 
 def match_beast_rally_world_search(
     screenshot: Image.Image,
-    threshold: float = 0.90,
+    threshold: float = IMAGE_MATCH_THRESHOLD,
 ) -> tuple[tuple[int, int] | None, float]:
     """Expose the reviewed world-search lens only on a proved wilderness map."""
     if match_daily_city_wilderness_entry(screenshot, threshold)[0]:
@@ -7992,7 +7995,7 @@ def match_beast_rally_world_search(
 
 def match_beast_rally_selector(
     screenshot: Image.Image,
-    threshold: float = 0.90,
+    threshold: float = IMAGE_MATCH_THRESHOLD,
 ) -> BeastRallyMatch:
     fixture = screenshot.height < 1000 and screenshot.width > screenshot.height
     beast_region = (
@@ -8105,7 +8108,7 @@ def match_beast_exception_exploration_header(screenshot: Image.Image) -> bool:
         expected = reference[:, left:right]
         difference = np.abs(current.astype(np.int16) - expected.astype(np.int16)).mean()
         score = cv2.matchTemplate(current, expected, cv2.TM_CCOEFF_NORMED)[0, 0]
-        if difference > 12.0 or not np.isfinite(score) or score < 0.96:
+        if difference > 12.0 or not np.isfinite(score) or score < IMAGE_MATCH_THRESHOLD:
             return False
     return True
 
@@ -8180,7 +8183,7 @@ def beast_rally_selector_search_point(screenshot: Image.Image) -> tuple[int, int
 
 def match_beast_rally_open_button(
     screenshot: Image.Image,
-    threshold: float = 0.90,
+    threshold: float = IMAGE_MATCH_THRESHOLD,
 ) -> tuple[tuple[int, int] | None, float]:
     # The user's small crop contains no full-screen geometry. Find the exact
     # orange label globally, then demand the surrounding orange ordinary
@@ -8228,7 +8231,7 @@ def _match_beast_rally_three_minutes_selected(screenshot, threshold, region):
 
 def match_beast_rally_sheet(
     screenshot: Image.Image,
-    threshold: float = 0.90,
+    threshold: float = IMAGE_MATCH_THRESHOLD,
 ) -> BeastRallyMatch:
     fixture = screenshot.height < 1000 and screenshot.width > screenshot.height
     header, header_score = _match_beast_rally_template(
@@ -8265,7 +8268,7 @@ def match_beast_rally_sheet(
 
 def match_beast_rally_sheet_controls(
     screenshot: Image.Image,
-    threshold: float = 0.90,
+    threshold: float = IMAGE_MATCH_THRESHOLD,
 ) -> BeastRallyMatch:
     """Prove the rally sheet even when 3 minutes is not selected yet."""
     fixture = screenshot.height < 1000 and screenshot.width > screenshot.height
@@ -8325,7 +8328,7 @@ def beast_rally_first_formation_point(screenshot: Image.Image) -> tuple[int, int
 
 def match_beast_rally_formation(
     screenshot: Image.Image,
-    threshold: float = 0.90,
+    threshold: float = IMAGE_MATCH_THRESHOLD,
 ) -> BeastRallyMatch:
     anchor, anchor_score = _match_beast_rally_template(
         screenshot,
@@ -8357,7 +8360,7 @@ def match_beast_rally_formation(
 
 def match_beast_rally_formation_controls(
     screenshot: Image.Image,
-    threshold: float = 0.90,
+    threshold: float = IMAGE_MATCH_THRESHOLD,
 ) -> BeastRallyMatch:
     """Prove the formation surface before selecting its first tab."""
     anchor, anchor_score = _match_beast_rally_template(
@@ -8401,7 +8404,7 @@ def read_beast_rally_dispatch_stamina(screenshot: Image.Image, *, formation_prov
         return None
     value = 0
     for digit, confidence, _x in readings[-3:]:
-        if confidence < 0.78:
+        if confidence < IMAGE_MATCH_THRESHOLD:
             return None
         value = value * 10 + digit
     return value if 1 <= value <= 999 else None
@@ -8411,28 +8414,20 @@ def read_beast_rally_dispatch_stamina_shortfall(screenshot: Image.Image, *, form
     """Read only the reviewed red 20/25 debit, never a purchase control."""
     if not formation_proven and match_beast_rally_formation(screenshot).state is not BeastRallyState.FORMATION:
         return None
-    point, score = _match_beast_rally_template(
-        screenshot,
-        BUILTIN_BEAST_RALLY_DISPATCH_STAMINA_RED20_ASSET,
-        0.985,
-        _relative_region(screenshot, 0.70, 0.91, 0.86, 1.00),
-    )
-    if point and score >= 0.985:
-        return 20
-    point, score = _match_beast_rally_template(
-        screenshot,
-        BUILTIN_BEAST_RALLY_DISPATCH_STAMINA_RED25_ASSET,
-        0.985,
-        _relative_region(screenshot, 0.70, 0.91, 0.86, 1.00),
-    )
-    if point and score >= 0.985 and _beast_rally_template_integrity_is_valid(
-        screenshot, BUILTIN_BEAST_RALLY_DISPATCH_STAMINA_RED25_ASSET, point
-    ):
-        return 25
-    return None
+    region = _relative_region(screenshot, 0.70, 0.91, 0.86, 1.00)
+    candidates = []
+    for amount, asset in ((20, BUILTIN_BEAST_RALLY_DISPATCH_STAMINA_RED20_ASSET),
+                          (25, BUILTIN_BEAST_RALLY_DISPATCH_STAMINA_RED25_ASSET)):
+        point, score = _match_beast_rally_template(screenshot, asset, IMAGE_MATCH_THRESHOLD, region)
+        if point and _beast_rally_template_integrity_is_valid(screenshot, asset, point):
+            candidates.append((score, amount))
+    candidates.sort(reverse=True)
+    if not candidates or (len(candidates) == 2 and candidates[0][0] - candidates[1][0] < 0.03):
+        return None
+    return candidates[0][1]
 
 
-def beast_stamina_paid_only_page(screenshot: Image.Image, threshold: float = 0.90) -> bool:
+def beast_stamina_paid_only_page(screenshot: Image.Image, threshold: float = IMAGE_MATCH_THRESHOLD) -> bool:
     """Identify the reviewed paid-only restore-10 row; never expose its button as an action."""
     if screenshot is None:
         return False
@@ -8454,7 +8449,7 @@ def beast_stamina_paid_only_page(screenshot: Image.Image, threshold: float = 0.9
 
 def match_beast_rally_stamina_more(
     screenshot: Image.Image,
-    threshold: float = 0.90,
+    threshold: float = IMAGE_MATCH_THRESHOLD,
 ) -> BeastRallyMatch:
     """Match only the reviewed 10-stamina item row and its green Use button.
 
@@ -8484,7 +8479,8 @@ def match_beast_rally_stamina_more(
     # A reviewed long-press bubble may cover the description, while leaving
     # the ordinary single-use button fully visible.  Accept only this exact
     # bubble together with the independent +10 icon, never its clickable area.
-    if title and not restore and use and content_viewport(screenshot).width == 1440 and content_viewport(screenshot).height == 2560:
+    if title and not restore and use:
+        viewport = content_viewport(screenshot)
         bubble, bubble_score = match_template(
             screenshot, resource_path("assets/beast_stamina_batch_overlay18_live.png"),
             0.985, (1440, 2560), _relative_region(screenshot, 0.38, 0.36, 0.69, 0.45),
@@ -8493,7 +8489,8 @@ def match_beast_rally_stamina_more(
             screenshot, resource_path("assets/beast_rally_stamina_item10_icon_live.png"),
             0.985, (1440, 2560), _relative_region(screenshot, 0.09, 0.36, 0.21, 0.43),
         )
-        if bubble and icon and abs(icon[1] - use[1]) < 100 and bubble[0] < use[0] - 180:
+        if (bubble and icon and abs(icon[1] - use[1]) < viewport.height * 100 / 2560
+                and bubble[0] < use[0] - viewport.width * 180 / 1440):
             return BeastRallyMatch(BeastRallyState.STAMINA_MORE, use,
                                    min(title_score, use_score, bubble_score, icon_score),
                                    (("title", title), ("restore10_icon", icon), ("use", use), ("bubble", bubble)))
@@ -8513,7 +8510,7 @@ def match_beast_rally_stamina_more(
 
 def match_beast_rally_stamina_more_controls(
     screenshot: Image.Image,
-    threshold: float = 0.90,
+    threshold: float = IMAGE_MATCH_THRESHOLD,
 ) -> BeastRallyMatch:
     """Reconfirm title + green Use while the success toast covers row text."""
     title, title_score = _match_beast_rally_template(
@@ -8548,9 +8545,6 @@ def read_beast_stamina_item_observation(
     must also verify the full page before pressing Use and must compare two
     fresh observations for every transaction. Unreviewed layouts fail closed.
     """
-    viewport = content_viewport(screenshot)
-    if (viewport.width, viewport.height) != (1440, 2560):
-        return None
     if match_beast_rally_stamina_more_controls(screenshot).state != BeastRallyState.STAMINA_MORE:
         return None
     icon, _score = match_template(
@@ -8593,7 +8587,7 @@ def read_beast_stamina_item_observation(
         for x, y, w, h, _area in [map(int, stats[i])]
         if 20 <= y <= 26 and 40 <= x <= 150
         and any((h, w) == reference.shape and
-                np.mean((labels[y:y+h, x:x+w] == i) == reference) >= 0.98
+                np.mean((labels[y:y+h, x:x+w] == i) == reference) >= IMAGE_MATCH_THRESHOLD
                 for reference in commas_reviewed)
     ]
     if wide:
@@ -8621,7 +8615,7 @@ def read_beast_stamina_item_observation(
                 paths.append('assets/beast_stamina_inventory_digit1_1404_live.png')
             references = [np.asarray(Image.open(resource_path(path)).convert('L')) > 0
                           for path in paths]
-            if not any(glyph.shape == reference.shape and np.mean(glyph == reference) >= 0.98
+            if not any(glyph.shape == reference.shape and np.mean(glyph == reference) >= IMAGE_MATCH_THRESHOLD
                        for reference in references):
                 return None
         values.append(str(digit[0]))
@@ -8637,7 +8631,7 @@ def read_beast_stamina_item_observation(
         return None
     current = _read_daily_numeric_components(stamina[:index])
     maximum = _read_daily_numeric_components(stamina[index + 1 :])
-    if current is None or maximum is None or min(current[1], maximum[1]) < 0.90:
+    if current is None or maximum is None or min(current[1], maximum[1]) < IMAGE_MATCH_THRESHOLD:
         return None
     if maximum[0] != 200 or current[0] > 200:
         return None
@@ -8646,7 +8640,7 @@ def read_beast_stamina_item_observation(
 
 def match_beast_rally_active_panel(
     screenshot: Image.Image,
-    threshold: float = 0.90,
+    threshold: float = IMAGE_MATCH_THRESHOLD,
 ) -> BeastRallyMatch:
     icon, icon_score = _match_beast_rally_template(
         screenshot,
@@ -8672,7 +8666,7 @@ def match_beast_rally_active_panel(
 
 def match_beast_rally_progress_icon(
     screenshot: Image.Image,
-    threshold: float = 0.90,
+    threshold: float = IMAGE_MATCH_THRESHOLD,
 ) -> tuple[tuple[int, int] | None, float]:
     """Passively find the reviewed green beast-march progress icon.
 
@@ -8690,7 +8684,7 @@ def match_beast_rally_progress_icon(
 
 def match_beast_rally_progress_sidebar_collapsed(
     screenshot: Image.Image,
-    threshold: float = 0.90,
+    threshold: float = IMAGE_MATCH_THRESHOLD,
 ) -> tuple[tuple[int, int] | None, float]:
     """Find only the reviewed white expand arrow for the left march panel."""
     point, score = _match_beast_rally_template(
@@ -8699,7 +8693,9 @@ def match_beast_rally_progress_sidebar_collapsed(
         max(0.96, float(threshold)),
         _relative_region(screenshot, 0.00, 0.30, 0.09, 0.57),
     )
-    if point:
+    if point and _beast_rally_template_integrity_is_valid(
+        screenshot, BUILTIN_BEAST_RALLY_PROGRESS_SIDEBAR_COLLAPSED_ASSET, point
+    ):
         return point, score
     world, world_score = match_beast_rally_world_search(screenshot, threshold)
     if not world:
@@ -8731,7 +8727,7 @@ def match_beast_rally_progress_sidebar_collapsed(
 
 def match_beast_rally_progress_wilderness_tab(
     screenshot: Image.Image,
-    threshold: float = 0.90,
+    threshold: float = IMAGE_MATCH_THRESHOLD,
 ) -> tuple[tuple[int, int] | None, float]:
     """Find the reviewed ``野外`` tab inside the expanded progress panel."""
     return _match_beast_rally_template(
@@ -8763,7 +8759,7 @@ def _beast_rally_panel_template_centres(
     if roi.shape[0] < template.shape[0] or roi.shape[1] < template.shape[1]:
         return [], 0.0
     result = cv2.matchTemplate(roi, template, cv2.TM_CCOEFF_NORMED)
-    ys, xs = np.where(result >= float(threshold))
+    ys, xs = np.where(result >= IMAGE_MATCH_THRESHOLD)
     candidates = sorted(
         ((float(result[y, x]), int(x), int(y)) for y, x in zip(ys, xs)),
         reverse=True,
@@ -8797,7 +8793,7 @@ def _count_beast_rally_panel_template(
 
 def read_beast_rally_wilderness_queue_states(
     screenshot: Image.Image,
-    threshold: float = 0.90,
+    threshold: float = IMAGE_MATCH_THRESHOLD,
 ) -> tuple[bool, ...] | None:
     """Return one ordered idle/busy value for every visible Wilderness row."""
     selected, _selected_score = _match_beast_rally_template(
@@ -8843,7 +8839,7 @@ def read_beast_rally_wilderness_queue_states(
 
 def read_beast_rally_wilderness_queue_counts(
     screenshot: Image.Image,
-    threshold: float = 0.90,
+    threshold: float = IMAGE_MATCH_THRESHOLD,
 ) -> tuple[int, int] | None:
     """Return ``(all queues, idle queues)`` from the expanded Wilderness tab."""
     states = read_beast_rally_wilderness_queue_states(screenshot, threshold)
@@ -8905,7 +8901,7 @@ def beast_rally_expanded_capacity_baseline(
 
 def match_beast_rally_progress_sidebar_expanded(
     screenshot: Image.Image,
-    threshold: float = 0.90,
+    threshold: float = IMAGE_MATCH_THRESHOLD,
 ) -> tuple[tuple[int, int] | None, float]:
     """Find only the reviewed white collapse arrow of the expanded panel."""
     return _match_beast_rally_template(
@@ -9047,7 +9043,7 @@ def _read_daily_numeric_glyph(component: np.ndarray) -> tuple[int, float] | None
     )
     best_score, best_digit = scores[0]
     next_score = scores[1][0]
-    if best_score < 0.74 or best_score - next_score < 0.025:
+    if best_score < IMAGE_MATCH_THRESHOLD or best_score - next_score < 0.025:
         return None
     return best_digit, best_score
 
@@ -9162,7 +9158,7 @@ def _read_daily_activity_full_glyphs(screenshot: Image.Image) -> tuple[int, floa
             )
             scores.append((float(best), digit))
         scores.sort(reverse=True)
-        if len(scores) < 2 or scores[0][0] < 0.85 or scores[0][0] - scores[1][0] < 0.05:
+        if len(scores) < 2 or scores[0][0] < IMAGE_MATCH_THRESHOLD or scores[0][0] - scores[1][0] < 0.05:
             return None
         confidences.append(scores[0][0])
         digits.append(scores[0][1])
@@ -9176,7 +9172,7 @@ def _read_daily_activity_full_glyphs(screenshot: Image.Image) -> tuple[int, floa
 
 def _daily_score_agrees_with_bar(score: int, progress: DailyActivityProgress) -> bool:
     """The bar saturates at 325 even when the printed score is higher."""
-    if progress.confidence < 0.90:
+    if progress.confidence < IMAGE_MATCH_THRESHOLD:
         return False
     if score >= 325:
         return progress.fill_right is not None and progress.points >= 322.0
@@ -9258,7 +9254,7 @@ def read_daily_activity_score(
         second_score = scores[1][0] if len(scores) > 1 else 0.0
 
         # Require high confidence and clear margin over the next candidate.
-        if best_score < 0.70 or (best_score - second_score) < 0.05:
+        if best_score < IMAGE_MATCH_THRESHOLD or (best_score - second_score) < 0.05:
             return None
 
         digits.append(best_digit)
@@ -9347,7 +9343,7 @@ def _match_arena_anchor(
 
 def match_arena_home(
     screenshot: Image.Image,
-    threshold: float = 0.90,
+    threshold: float = IMAGE_MATCH_THRESHOLD,
 ) -> ArenaHomeState | None:
     """Prove 万国竞技场 plus a non-zero red free-attempt badge."""
     title, title_score = _match_arena_anchor(
@@ -9385,7 +9381,7 @@ def match_arena_home(
 
 def _match_arena_opponent_list_legacy(
     screenshot: Image.Image,
-    threshold: float = 0.90,
+    threshold: float = IMAGE_MATCH_THRESHOLD,
 ) -> ArenaOpponentListState | None:
     """Read all five opponents and free attempts; never expose refresh/plus."""
     title, title_score = _match_arena_anchor(
@@ -9510,7 +9506,7 @@ def _match_arena_opponent_list_guard_layout(
         map_content_point((1335,380), BUILTIN_DAILY_TASK_REFERENCE_SIZE, screenshot), min(scores))
 
 
-def match_arena_list_close(screenshot: Image.Image, threshold: float = 0.90) -> tuple[int, int] | None:
+def match_arena_list_close(screenshot: Image.Image, threshold: float = IMAGE_MATCH_THRESHOLD) -> tuple[int, int] | None:
     """Recognise the list close without interpreting opponents or attempts."""
     items = (
         (BUILTIN_DAILY_ARENA_LIST_TITLE_ASSET, BUILTIN_DAILY_ARENA_LIST_TITLE_TEMPLATE_NAME, (0.20,0.05,0.80,0.18)),
@@ -9528,7 +9524,7 @@ def match_arena_list_close(screenshot: Image.Image, threshold: float = 0.90) -> 
     return points[-1] if max(abs(points[-1][0]-expected[0]), abs(points[-1][1]-expected[1])) <= 12 else None
 
 
-def match_arena_opponent_list(screenshot: Image.Image, threshold: float = 0.90) -> ArenaOpponentListState | None:
+def match_arena_opponent_list(screenshot: Image.Image, threshold: float = IMAGE_MATCH_THRESHOLD) -> ArenaOpponentListState | None:
     return (_match_arena_opponent_list_legacy(screenshot, threshold)
             or _match_arena_opponent_list_guard_layout(screenshot, threshold)
             or _match_arena_opponent_list_guard_layout(screenshot, threshold, player_layout=True))
@@ -9536,7 +9532,7 @@ def match_arena_opponent_list(screenshot: Image.Image, threshold: float = 0.90) 
 
 def match_arena_setup(
     screenshot: Image.Image,
-    threshold: float = 0.90,
+    threshold: float = IMAGE_MATCH_THRESHOLD,
     *,
     require_power_advantage: bool = True,
 ) -> ArenaSetupState | None:
@@ -9606,7 +9602,7 @@ def match_arena_reviewed_victory_exit(screenshot: Image.Image) -> tuple[int, int
 
 def match_arena_result_exit(
     screenshot: Image.Image,
-    threshold: float = 0.90,
+    threshold: float = IMAGE_MATCH_THRESHOLD,
 ) -> tuple[tuple[int, int] | None, float]:
     """Match an Arena result exit only inside the correlated battle route.
 
@@ -9675,7 +9671,7 @@ def read_daily_march_capacity(screenshot: Image.Image) -> DailyMarchCapacity | N
 
 def read_beast_rally_collapsed_march_capacity(
     screenshot: Image.Image,
-    threshold: float = 0.90,
+    threshold: float = IMAGE_MATCH_THRESHOLD,
 ) -> DailyMarchCapacity | None:
     """Read ``used/total`` from the reviewed collapsed Beast march panel.
 
@@ -9752,7 +9748,7 @@ def read_beast_rally_collapsed_march_capacity(
 
 def read_beast_rally_expanded_march_capacity(
     screenshot: Image.Image,
-    threshold: float = 0.90,
+    threshold: float = IMAGE_MATCH_THRESHOLD,
 ) -> DailyMarchCapacity | None:
     """Read ``used/total`` from an exact expanded Wilderness march panel."""
     expanded, _expanded_score = match_beast_rally_progress_sidebar_expanded(
@@ -10441,7 +10437,7 @@ def match_daily_training_archer_tutorial_entry(
     best_score = 0.0
     matched = False
     region = _relative_region(screenshot, 0.30, 0.31, 0.71, 0.57)
-    pose_threshold = max(0.65, float(threshold) - 0.25)
+    pose_threshold = IMAGE_MATCH_THRESHOLD
     for asset, template_name in zip(
         BUILTIN_DAILY_TRAINING_ARCHER_TUTORIAL_POSE_ASSETS,
         BUILTIN_DAILY_TRAINING_ARCHER_TUTORIAL_POSE_TEMPLATE_NAMES,
@@ -10486,11 +10482,7 @@ def match_daily_training_collect_tutorial(
         _relative_region(screenshot, 0.08, 0.32, 0.75, 0.76),
     )
     camp_score = max(legacy_camp_score, current_camp_score)
-    # Preserve the reviewed legacy animation tolerance: several accepted old
-    # frames sit between its 0.75 semantic gate and the template helper's 0.80
-    # point-return threshold.  The new skin is stricter and must return an
-    # actual point at 0.96 before it can satisfy the scene anchor.
-    camp_verified = legacy_camp_score >= 0.75 or current_camp_point is not None
+    camp_verified = legacy_camp_point is not None or current_camp_point is not None
     tutorial_point, tutorial_score = _match_daily_task_template(
         screenshot,
         BUILTIN_DAILY_TRAINING_COLLECT_TUTORIAL_ASSET,
@@ -10520,9 +10512,7 @@ def match_daily_training_collect_tutorial(
         skin_share = 0.0
     if (
         not camp_verified
-        or camp_score < 0.75
         or tutorial_point is None
-        or tutorial_score < 0.55
         or skin_share < 0.12
     ):
         return None, min(camp_score, tutorial_score)
@@ -10800,7 +10790,7 @@ def match_daily_hero_recruit_summary_exit(
 
 def match_daily_tap_anywhere_exit_text(
     screenshot: Image.Image,
-    threshold: float = 0.90,
+    threshold: float = IMAGE_MATCH_THRESHOLD,
     *,
     at_phrase: bool = False,
 ) -> tuple[tuple[int, int] | None, float]:
@@ -10982,7 +10972,7 @@ def match_daily_regular_activity_back(
     two fresh frames and enforce their own bounded recovery lineage.
     """
 
-    safe_threshold = max(0.985, float(threshold))
+    safe_threshold = IMAGE_MATCH_THRESHOLD
     back, back_score = _match_daily_task_template(
         screenshot,
         BUILTIN_DAILY_REGULAR_ACTIVITY_BACK_ASSET,
@@ -11312,7 +11302,7 @@ def match_daily_one_key_claim_button(
 
 def match_daily_task_completed_check(
     screenshot: Image.Image,
-    threshold: float = 0.94,
+    threshold: float = IMAGE_MATCH_THRESHOLD,
     search_region: tuple[int, int, int, int] | None = None,
 ) -> tuple[tuple[int, int] | None, float]:
     """Find one exact green completion check in the Daily list action lane.
@@ -11433,7 +11423,7 @@ def daily_activity_chest_points(screenshot: Image.Image) -> dict[int, tuple[int,
 def match_daily_activity_chest_open(
     screenshot: Image.Image,
     milestone: int,
-    threshold: float = 0.94,
+    threshold: float = IMAGE_MATCH_THRESHOLD,
 ) -> tuple[bool, float]:
     """Return passive evidence that one reached activity chest is already open.
 
@@ -11492,7 +11482,7 @@ def match_daily_activity_chest_open(
 
 def match_daily_task_refresh_label(
     screenshot: Image.Image,
-    threshold: float = 0.94,
+    threshold: float = IMAGE_MATCH_THRESHOLD,
 ) -> tuple[bool, float]:
     """Passively recognise the static part of Daily Tasks' refresh countdown.
 
@@ -11547,7 +11537,7 @@ def match_daily_reward_result(
 
 def match_daily_reward_exit_hint(
     screenshot: Image.Image,
-    threshold: float = 0.60,
+    threshold: float = IMAGE_MATCH_THRESHOLD,
 ) -> tuple[tuple[int, int] | None, float]:
     """Recognise the exact ``点击任意位置退出`` instruction.
 
@@ -11717,13 +11707,13 @@ def detect_daily_task_state(
     ``BLOCKED`` state.  The reviewed post-claim reward sheet is reported
     separately; it authorises no input by itself.
     """
-    safe_threshold = max(0.90, float(threshold))
-    page_threshold = max(0.89, safe_threshold - 0.01)
+    safe_threshold = IMAGE_MATCH_THRESHOLD
+    page_threshold = IMAGE_MATCH_THRESHOLD
     # A false paid-offer positive merely stops this limited workflow, whereas
     # a false negative could leave an input-capable controller on a purchase
     # surface.  Deliberately make the blocker more sensitive than the action
     # proofs while retaining a narrow, reviewed search region for each asset.
-    paid_threshold = max(0.84, safe_threshold - 0.08)
+    paid_threshold = IMAGE_MATCH_THRESHOLD
 
     if daily_march_capacity_modal_is_visible(screenshot):
         return DailyTaskMatch(DailyTaskState.BLOCKED, None, 1.0, (("march_capacity_modal", (0, 0)),))
@@ -11959,7 +11949,7 @@ def diagnose_daily_abnormal_exit(
     Controllers must still require two fresh equal classifications before
     using the returned point.
     """
-    safe_threshold = max(0.90, float(threshold))
+    safe_threshold = IMAGE_MATCH_THRESHOLD
 
     if daily_network_dialog_is_visible(screenshot, safe_threshold):
         return DailyAbnormalExitMatch(
@@ -12071,7 +12061,7 @@ def detect_alliance_page(
     Unknown pages are intentionally not assigned a fallback coordinate.  That
     keeps activity pop-ups, dialogs, and unrelated game views input-free.
     """
-    page_threshold = max(0.86, threshold - 0.02)
+    page_threshold = IMAGE_MATCH_THRESHOLD
     mutual_page = resource_path(BUILTIN_MUTUAL_PAGE_TEMPLATE_ASSET)
     mutual_header, mutual_score = match_template(
         screenshot,

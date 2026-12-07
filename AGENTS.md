@@ -16,6 +16,7 @@
 - Prefer visual recognition of stable controls, icons, and number glyphs. Use OCR only for text or numbers that those recognizers cannot cover reliably. Confirm consequential inputs on fresh frames, and stop on ambiguous readings.
 - In Dead Shot, use the game screen to recover active or obsolete rounds. Ticket OCR may provide a reference estimate and never gates gameplay. On explicit restart at a verified ready home, clear that account's obsolete action record and start the requested round.
 - Normalize Android game-content coordinates; do not mix Windows DPI/window pixels into ADB taps.
+- Set domestic and international MuMu instances to 720×1280 portrait. Use the shared 0.85 minimum for image similarity and preserve page checks, colour checks, and candidate separation.
 
 ## Test and release
 - Run the focused checks in the development workspace before publishing changes.

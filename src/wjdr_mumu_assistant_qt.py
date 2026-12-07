@@ -84,6 +84,7 @@ from PySide6.QtWidgets import (
 )
 
 from wjdr_backend import (
+    IMAGE_MATCH_THRESHOLD,
     AdbError,
     APP_NAME,
     APP_VERSION,
@@ -402,7 +403,7 @@ def beast_close_paid_stamina_overlay(first, second, *, paid, close_point, stable
     return 'world' if world else 'formation'
 
 
-def beast_stamina_close_point(image, threshold=0.90):
+def beast_stamina_close_point(image, threshold=IMAGE_MATCH_THRESHOLD):
     """Recognize the reviewed close control only on the full stamina page."""
     from wjdr_backend import beast_stamina_paid_only_page
     page = match_beast_rally_stamina_more(image, threshold)
@@ -420,10 +421,10 @@ def beast_stamina_close_point(image, threshold=0.90):
                 or beast_stamina_paid_only_page(image, threshold)):
             return None
     viewport = content_viewport(image)
-    if (viewport.width, viewport.height) != (1440, 2560):
-        return None
-    region = (viewport.left + 1250, viewport.top + 200,
-              viewport.left + 1400, viewport.top + 340)
+    region = (viewport.left + round(viewport.width * 1250 / 1440),
+              viewport.top + round(viewport.height * 200 / 2560),
+              viewport.left + round(viewport.width * 1400 / 1440),
+              viewport.top + round(viewport.height * 340 / 2560))
     point, _ = match_template(image, resource_path('assets/beast_stamina_close_live.png'),
                               0.985, (1440, 2560), region)
     return point
@@ -1412,7 +1413,6 @@ class MainWindow(FrontendLayout, ScoreboardUI, ScheduleUI, FortressUI, BearUI, Q
     def _start_help_preset(self) -> None:
         self.mode_combo.setCurrentIndex(0)
         self.template_combo.setCurrentText(BUILTIN_ALL_HELP_TEMPLATE_NAME)
-        self.threshold_slider.setValue(max(88, self.threshold_slider.value()))
         self.guard_check.setChecked(True)
         self._start_alliance_help_flow()
 
@@ -1434,7 +1434,7 @@ class MainWindow(FrontendLayout, ScoreboardUI, ScheduleUI, FortressUI, BearUI, Q
         interval = self.interval_spin.value()
         duration = self.duration_spin.value()
         max_clicks = self.max_clicks_spin.value()
-        threshold = max(0.88, self.threshold_slider.value() / 100)
+        threshold = IMAGE_MATCH_THRESHOLD
         guard = self.guard_check.isChecked()
 
         def job() -> None:
@@ -1582,7 +1582,7 @@ class MainWindow(FrontendLayout, ScoreboardUI, ScheduleUI, FortressUI, BearUI, Q
             return
         wanted_troops = (profile.shield_count, profile.spear_count, profile.bow_count)
         troop_label = f"手动兵力 {wanted_troops}" if profile.troop_mode == "manual" else f"编组 {profile.formation_name}"
-        threshold = 0.90
+        threshold = IMAGE_MATCH_THRESHOLD
         target = GuardedBeastADB(target, self.stop_event,
                                  lambda text: self._log_for_device(target.device, text))
         initial_test_cycles = self._initial_beast_test_cycles
@@ -3619,7 +3619,7 @@ class MainWindow(FrontendLayout, ScoreboardUI, ScheduleUI, FortressUI, BearUI, Q
         )
         duration = self.daily_duration_spin.value()
         guard = self.daily_guard_check.isChecked()
-        threshold = 0.90
+        threshold = IMAGE_MATCH_THRESHOLD
 
         def job() -> None:
             # The configured value is an upper preference, not a fixed sleep.
@@ -3879,7 +3879,7 @@ class MainWindow(FrontendLayout, ScoreboardUI, ScheduleUI, FortressUI, BearUI, Q
         duration = self.red_packet_duration_spin.value()
         max_claims = self.red_packet_max_claims_spin.value()
         guard = self.red_packet_guard_check.isChecked()
-        threshold = 0.90
+        threshold = IMAGE_MATCH_THRESHOLD
 
         def job() -> None:
             claims, failures = 0, 0
@@ -4233,7 +4233,7 @@ class MainWindow(FrontendLayout, ScoreboardUI, ScheduleUI, FortressUI, BearUI, Q
         interval = self.interval_spin.value()
         duration = self.duration_spin.value()
         max_clicks = self.max_clicks_spin.value()
-        threshold = self.threshold_slider.value() / 100
+        threshold = IMAGE_MATCH_THRESHOLD
         guard = self.guard_check.isChecked()
 
         def job() -> None:
@@ -4626,7 +4626,7 @@ class MainWindow(FrontendLayout, ScoreboardUI, ScheduleUI, FortressUI, BearUI, Q
         if ok:
             timeout, accepted = QInputDialog.getDouble(self, APP_NAME, "等待超时（秒）：", 15, 1, 86400, 1)
             if accepted:
-                self.active_steps.append({"action": "template", "template": name, "timeout": timeout, "threshold": self.threshold_slider.value() / 100})
+                self.active_steps.append({"action": "template", "template": name, "timeout": timeout, "threshold": IMAGE_MATCH_THRESHOLD})
                 self._render_steps()
 
     def _delete_task_step(self) -> None:
@@ -4705,7 +4705,7 @@ class MainWindow(FrontendLayout, ScoreboardUI, ScheduleUI, FortressUI, BearUI, Q
                             )
                             while time.monotonic() < deadline and not self.stop_event.is_set():
                                 path = TEMPLATE_DIR / str(step["template"])
-                                point, score = match_template(target.screenshot(), path, float(step.get("threshold", 0.88)), template_reference_size(path))
+                                point, score = match_template(target.screenshot(), path, IMAGE_MATCH_THRESHOLD, template_reference_size(path))
                                 if point:
                                     target.tap(*point)
                                     self.log(f"步骤 {index + 1}：识图点击 {point}，相似度 {score:.3f}。")

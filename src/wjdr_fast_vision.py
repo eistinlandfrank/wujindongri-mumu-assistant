@@ -36,6 +36,7 @@ from wjdr_backend import (
     BUILTIN_HELP_REFERENCE_SIZE,
     BUILTIN_HELP_TEMPLATE_ASSET,
     BUILTIN_HELP_TEMPLATE_NAME,
+    IMAGE_MATCH_THRESHOLD,
     MuMuADB,
     DAILY_BUILTIN_TEMPLATES,
     BUILTIN_DAILY_TASK_REFERENCE_SIZE,
@@ -209,7 +210,6 @@ class FastVisionEngine:
         self,
         frame: PreparedFrame,
         spec: TemplateSpec,
-        threshold: float,
         mode: str,
         region: tuple[int, int, int, int] | None,
     ) -> MatchResult:
@@ -251,7 +251,7 @@ class FastVisionEngine:
             spec.display_name,
             spec.asset,
             best_score,
-            best_score >= threshold,
+            best_score >= IMAGE_MATCH_THRESHOLD,
             center,
             box,
             best_scale,
@@ -262,7 +262,7 @@ class FastVisionEngine:
         self,
         image: Image.Image,
         *,
-        threshold: float = 0.90,
+        threshold: float = IMAGE_MATCH_THRESHOLD,
         mode: str = "fast",
         region: tuple[int, int, int, int] | None = None,
     ) -> tuple[PreparedFrame, list[MatchResult], float]:
@@ -271,11 +271,11 @@ class FastVisionEngine:
         started = time.perf_counter()
         frame = PreparedFrame.from_image(image)
         if self.workers == 1 or len(self.specs) == 1:
-            results = [self._match_one(frame, spec, threshold, mode, region) for spec in self.specs]
+            results = [self._match_one(frame, spec, mode, region) for spec in self.specs]
         else:
             with ThreadPoolExecutor(max_workers=min(self.workers, len(self.specs))) as executor:
                 futures = [
-                    executor.submit(self._match_one, frame, spec, threshold, mode, region)
+                    executor.submit(self._match_one, frame, spec, mode, region)
                     for spec in self.specs
                 ]
                 results = [future.result() for future in futures]
@@ -396,7 +396,7 @@ def result_payload(
         "source": source,
         "screen_size": list(image.size),
         "template_count": len(results),
-        "threshold": threshold,
+        "threshold": IMAGE_MATCH_THRESHOLD,
         "mode": mode,
         "preload_ms": round(engine.preload_ms, 3),
         "inspect_ms": round(total_ms, 3),
@@ -424,7 +424,7 @@ def add_match_arguments(parser: argparse.ArgumentParser) -> None:
     source.add_argument("--device", help=f"read one MuMu IPC frame, for example {DEFAULT_DEVICE}")
     parser.add_argument("--adb", help="Override the MuMu ADB executable used for device identity")
     parser.add_argument("--pattern", default="daily", help="regex applied to template id/path/name")
-    parser.add_argument("--threshold", type=float, default=0.94)
+    parser.add_argument("--threshold", type=float, default=IMAGE_MATCH_THRESHOLD)
     parser.add_argument("--mode", choices=("fast", "robust"), default="fast")
     parser.add_argument("--workers", type=int, default=0, help="0 selects up to eight workers")
     parser.add_argument("--region", type=parse_box, help="absolute search box: left,top,right,bottom")
@@ -539,7 +539,7 @@ def build_parser() -> argparse.ArgumentParser:
     corpus_parser.add_argument("--input-dir", type=Path, required=True)
     corpus_parser.add_argument("--glob", default="*.png")
     corpus_parser.add_argument("--pattern", default="daily")
-    corpus_parser.add_argument("--threshold", type=float, default=0.94)
+    corpus_parser.add_argument("--threshold", type=float, default=IMAGE_MATCH_THRESHOLD)
     corpus_parser.add_argument("--mode", choices=("fast", "robust"), default="fast")
     corpus_parser.add_argument("--workers", type=int, default=0)
     corpus_parser.add_argument("--top", type=int, default=5)

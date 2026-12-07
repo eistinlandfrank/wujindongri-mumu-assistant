@@ -14,6 +14,7 @@ from PIL import Image, ImageStat
 from wjdr_maintenance import active_maintenance
 
 from wjdr_backend import (
+    IMAGE_MATCH_THRESHOLD,
     BeastRallyMatch, BeastRallyState, BUILTIN_DAILY_TASK_REFERENCE_SIZE,
     content_viewport, map_content_point, match_beast_rally_formation_controls,
     CONFIG_DIR, APP_VERSION,
@@ -207,7 +208,7 @@ def match_same_target_conflict(image):
     body,cancel=target_conflict_templates()
     for region,template in ((rgb[1120:1300,180:1260],body),(rgb[1535:1620,240:580],cancel)):
         score=cv2.matchTemplate(region,template,cv2.TM_CCOEFF_NORMED)[0,0]
-        if score<.94 or np.abs(region.astype(float)-template).mean()>16:
+        if score<IMAGE_MATCH_THRESHOLD or np.abs(region.astype(float)-template).mean()>16:
             return None
     return map_content_point((420,1580),BUILTIN_DAILY_TASK_REFERENCE_SIZE,image)
 
@@ -226,7 +227,7 @@ def compact_closed_masks():
                      for s in (1., 4/3, 1.5))
 
 
-def read_compact_capacity(image, threshold=.90, *, world_proven=False):
+def read_compact_capacity(image, threshold=IMAGE_MATCH_THRESHOLD, *, world_proven=False):
     """Numeric header, or user-confirmed hidden-list idle on a proved world.
 
     total=0 is explicitly unknown capacity, not a fabricated six-slot reading.
@@ -260,13 +261,13 @@ def read_compact_capacity(image, threshold=.90, *, world_proven=False):
     white = white_mask(roi)
     header_score = max(cv2.minMaxLoc(cv2.matchTemplate(white, mask, cv2.TM_CCOEFF_NORMED))[1]
                        for mask in compact_header_masks())
-    if header_score >= .70:
+    if header_score >= IMAGE_MATCH_THRESHOLD:
         # A strong title + its fixed numeric lane establishes the compact
         # header directly, without a background-sensitive unrelated arrow.
-        return read_daily_march_capacity(image) if header_score >= .90 else None
+        return read_daily_march_capacity(image)
     if not match_beast_rally_progress_sidebar_collapsed(image, threshold)[0]:
         arrow_roi = white_mask(rgb[980:1240, 0:120])
-        closed = any(cv2.minMaxLoc(cv2.matchTemplate(arrow_roi, mask, cv2.TM_CCOEFF_NORMED))[1] >= .94
+        closed = any(cv2.minMaxLoc(cv2.matchTemplate(arrow_roi, mask, cv2.TM_CCOEFF_NORMED))[1] >= IMAGE_MATCH_THRESHOLD
                      for mask in compact_closed_masks())
         if not closed:
             return None
@@ -292,7 +293,7 @@ def _compact_shifted_header(frame):
     lane = white_mask(rgb[300:700, 60:200])
     mask = compact_header_masks()[2]
     score, point = cv2.minMaxLoc(cv2.matchTemplate(lane, mask, cv2.TM_CCOEFF_NORMED))[1::2]
-    return (point[0] + 60, point[1] + 300) if score >= .84 else None
+    return (point[0] + 60, point[1] + 300) if score >= IMAGE_MATCH_THRESHOLD else None
 
 
 def read_compact_header_digits(image):
@@ -312,7 +313,7 @@ def _compact_header_digits_on_frame(frame, anchor):
     return DailyMarchCapacity(left[0],right[0],min(left[1],right[1]))
 
 
-def read_compact_numeric_capacity(image, threshold=.90, *, world_proven=False):
+def read_compact_numeric_capacity(image, threshold=IMAGE_MATCH_THRESHOLD, *, world_proven=False):
     """Read a title-anchored compact capacity without assuming row identity."""
     viewport = content_viewport(image)
     if viewport.width < 720 or abs(viewport.width / viewport.height - 9/16) > .008:
@@ -441,7 +442,7 @@ def _read_compact_marching_rows(image, rgb, *, include_joined=False):
     rows=[]
     for _ in range(8):
         _,score,_,(x,y)=cv2.minMaxLoc(scores)
-        if score<.90:
+        if score<IMAGE_MATCH_THRESHOLD:
             break
         icon=roi[y:y+75,x:x+77]
         hsv=cv2.cvtColor(icon,cv2.COLOR_RGB2HSV)
@@ -505,14 +506,10 @@ def _compact_gathering_row(rgb, cx, cy):
     if region.shape[0] < template.shape[0] or region.shape[1] < template.shape[1]:
         return False
     _, raw_score, _, (raw_x, raw_y) = cv2.minMaxLoc(cv2.matchTemplate(region, template, cv2.TM_CCOEFF_NORMED))
-    if raw_score >= .94:
-        return True
-    # Detailed terrain can obscure one character without changing the green
-    # queue rim. Require the whole title, each character and a strong rim.
-    if raw_score >= .92 and green.sum() >= rim.sum() * .70:
+    if raw_score >= IMAGE_MATCH_THRESHOLD:
         matched = region[raw_y:raw_y + template.shape[0], raw_x:raw_x + template.shape[1]]
-        if all(cv2.matchTemplate(matched[:, a:b], template[:, a:b], cv2.TM_CCOEFF_NORMED)[0, 0] >= threshold
-               for a, b, threshold in ((0, 38, .86), (38, 77, .90), (77, 115, .90))):
+        if all(cv2.matchTemplate(matched[:, a:b], template[:, a:b], cv2.TM_CCOEFF_NORMED)[0, 0] >= IMAGE_MATCH_THRESHOLD
+               for a, b in ((0, 38), (38, 77), (77, 115))):
             return True
     # A translucent queue can overlay a detailed map object. Remove slowly
     # varying background, then demand a strong match of the whole title and
@@ -521,11 +518,11 @@ def _compact_gathering_row(rgb, cx, cy):
     clean_region = cv2.morphologyEx(region, cv2.MORPH_TOPHAT, kernel)
     clean_template = cv2.morphologyEx(template, cv2.MORPH_TOPHAT, kernel)
     _, score, _, (x, y) = cv2.minMaxLoc(cv2.matchTemplate(clean_region, clean_template, cv2.TM_CCOEFF_NORMED))
-    if score < .94:
+    if score < IMAGE_MATCH_THRESHOLD:
         return False
     matched = clean_region[y:y + template.shape[0], x:x + template.shape[1]]
     return all(
-        cv2.matchTemplate(matched[:, a:b], clean_template[:, a:b], cv2.TM_CCOEFF_NORMED)[0, 0] >= .90
+        cv2.matchTemplate(matched[:, a:b], clean_template[:, a:b], cv2.TM_CCOEFF_NORMED)[0, 0] >= IMAGE_MATCH_THRESHOLD
         for a, b in ((0, 38), (38, 77), (77, 115))
     )
 
@@ -840,7 +837,7 @@ def _read_compact_rally_rows(image, frame, rgb, *, read_timer):
     rows = []
     for _ in range(8):
         _, score, _, (x,y) = cv2.minMaxLoc(scores)
-        if score < .92:
+        if score < IMAGE_MATCH_THRESHOLD:
             break
         x, y = x+left, y+top
         # User reviewed geometry: title immediately right of the circular
@@ -933,7 +930,7 @@ def match_hunt_formation(image: Image.Image, *, selected: bool = False) -> Beast
             template = cv2.resize(base_template, None, fx=scale, fy=scale, interpolation=cv2.INTER_NEAREST)
             scores = cv2.matchTemplate(mask, template, cv2.TM_CCOEFF_NORMED)
             _, candidate_score, _, location = cv2.minMaxLoc(scores)
-            if candidate_score >= .90:
+            if candidate_score >= IMAGE_MATCH_THRESHOLD:
                 candidate_center = (location[0]+template.shape[1]//2, location[1]+template.shape[0]//2)
                 if not any(abs(candidate_center[0]-p[0]) <= 30 and abs(candidate_center[1]-p[1]) <= 20 for p in distinct_names):
                     distinct_names.append(candidate_center)
@@ -942,7 +939,7 @@ def match_hunt_formation(image: Image.Image, *, selected: bool = False) -> Beast
     score, (x, y), template, scores = best
     if len(distinct_names) > 1:
         return BeastRallyMatch(BeastRallyState.UNKNOWN, None, score)
-    if score < 0.90:
+    if score < IMAGE_MATCH_THRESHOLD:
         return BeastRallyMatch(BeastRallyState.UNKNOWN, None, score)
     h, w = template.shape
     cx, cy = left + x + w // 2, top + y + h // 2
@@ -981,7 +978,7 @@ def beast_soldier_rows(image: Image.Image):
     for index, y in enumerate((1298, 1578, 1858)):
         icon = np.asarray(frame.crop((52, y, 108, y + 50)))
         scores = [float(cv2.matchTemplate(icon, t, cv2.TM_CCOEFF_NORMED)[0, 0]) for t in templates]
-        if scores[index] < .94 or scores[index] < max(s for i, s in enumerate(scores) if i != index) + .08:
+        if scores[index] < IMAGE_MATCH_THRESHOLD or scores[index] < max(s for i, s in enumerate(scores) if i != index) + .08:
             return None
         glyphs = _daily_white_numeric_components(frame.crop((840, y - 3, 1065, y + 38)))
         if not 1 <= len(glyphs) <= 6:
@@ -991,7 +988,7 @@ def beast_soldier_rows(image: Image.Image):
         start, end = glyphs[0][0], glyphs[-1][0] + glyphs[-1][2]
         if (not 94 <= (start + end) / 2 <= 131
                 or any(not (8 <= g[2] <= 40 and 27 <= g[3] <= 40) for g in glyphs)
-                or any(d is None or d[1] < .82 for d in digits)
+                or any(d is None or d[1] < IMAGE_MATCH_THRESHOLD for d in digits)
                 or any(glyphs[i+1][0] - (glyphs[i][0]+glyphs[i][2]) > 18 for i in range(len(glyphs)-1))):
             values.append(None)
         else:
@@ -1005,7 +1002,7 @@ def _beast_total_digits(components):
     for _x, _y, width, height, glyph in components:
         if width < 45:
             reading = _read_daily_numeric_glyph(glyph)
-            if reading is None or reading[1] < .82:
+            if reading is None or reading[1] < IMAGE_MATCH_THRESHOLD:
                 return None
             digits.append(reading[0])
             continue
@@ -1034,9 +1031,9 @@ def beast_first_visible_shield_row(image: Image.Image):
         scores = [float(cv2.minMaxLoc(cv2.matchTemplate(area, t, cv2.TM_CCOEFF_NORMED))[1])
                   for t in soldier_type_templates()]
         best = int(np.argmax(scores))
-        if best == 0 and scores[0] >= .94 and scores[0] >= max(scores[1:]) + .08:
+        if best == 0 and scores[0] >= IMAGE_MATCH_THRESHOLD and scores[0] >= max(scores[1:]) + .08:
             return index
-        if best == 0 or scores[best] < .84 or scores[best] < max(scores[i] for i in range(3) if i != best) + .08:
+        if best == 0 or scores[best] < IMAGE_MATCH_THRESHOLD or scores[best] < max(scores[i] for i in range(3) if i != best) + .08:
             return None
     return None
 
@@ -1063,9 +1060,9 @@ def beast_mixed_single_shield(image: Image.Image, *, formation_enabled: bool | N
             disabled = np.asarray(source.convert('RGB'))
         rgb = np.asarray(frame)
         region = rgb[:307, :662]
-        if (cv2.minMaxLoc(cv2.matchTemplate(region, anchor, cv2.TM_CCOEFF_NORMED))[1] < .94
+        if (cv2.minMaxLoc(cv2.matchTemplate(region, anchor, cv2.TM_CCOEFF_NORMED))[1] < IMAGE_MATCH_THRESHOLD
                 or disabled.shape != rgb[2353:2429, 927:1247].shape
-                or cv2.matchTemplate(rgb[2353:2429, 927:1247], disabled, cv2.TM_CCOEFF_NORMED)[0, 0] < .94
+                or cv2.matchTemplate(rgb[2353:2429, 927:1247], disabled, cv2.TM_CCOEFF_NORMED)[0, 0] < IMAGE_MATCH_THRESHOLD
                 or np.abs(rgb[2353:2429, 927:1247].astype(float) - disabled).mean() > 16):
             return None
     row_index = beast_first_visible_shield_row(image)
@@ -1095,7 +1092,7 @@ def beast_mixed_single_shield(image: Image.Image, *, formation_enabled: bool | N
     start, end = glyphs[0][0], glyphs[-1][0] + glyphs[-1][2]
     if (not 94 <= (start + end) / 2 <= 131
             or any(not (8 <= g[2] <= 40 and 27 <= g[3] <= 40) for g in glyphs)
-            or any(d is None or d[1] < .82 for d in row_digits)
+            or any(d is None or d[1] < IMAGE_MATCH_THRESHOLD for d in row_digits)
             or any(glyphs[i+1][0] - (glyphs[i][0]+glyphs[i][2]) > 20 for i in range(len(glyphs)-1))):
         return None
     row = int(''.join(str(d[0]) for d in row_digits))
