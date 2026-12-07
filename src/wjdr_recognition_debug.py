@@ -6,6 +6,7 @@ from contextvars import ContextVar
 import json
 from threading import Event, Lock
 import time
+from wjdr_maintenance import active_maintenance
 
 
 _scope = ContextVar("recognition_debug", default=None)
@@ -61,10 +62,13 @@ def recognition_scope(debug: RecognitionDebug, device: str, task: str):
 
 def recognition_debug_enabled() -> bool:
     current = _scope.get()
-    return current is not None and current[0].enabled.is_set()
+    return active_maintenance() is not None or (current is not None and current[0].enabled.is_set())
 
 
-def _trace(kind: str, name: str, details, *, operation: bool = False) -> None:
+def _trace(kind: str, name: str, details, *, operation: bool = False, archive=True) -> None:
+    run = active_maintenance() if archive else None
+    if run is not None:
+        run.event(kind, name, details)
     current = _scope.get()
     if current is None or not current[0].enabled.is_set():
         return
@@ -102,5 +106,8 @@ def input_trace(name: str, **details):
 
 def ocr_trace(name: str, texts, *, size, **details) -> None:
     if recognition_debug_enabled():
+        run = active_maintenance()
+        if run is not None:
+            run.event("OCR", name, {"text": texts, "lines": len(texts), "size": size, **details})
         rows = [str(text)[:160] for text in texts[:12]]
-        recognition_trace("OCR", name, text=rows, lines=len(texts), size=size, **details)
+        _trace("OCR", name, {"text": rows, "lines": len(texts), "size": size, **details}, archive=False)

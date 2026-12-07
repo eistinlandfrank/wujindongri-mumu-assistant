@@ -43,6 +43,7 @@ if __name__ == "__main__" and sys.argv[1:2] == ["--wjdr-ocr-check"]:
 from PIL import Image, ImageChops
 from wjdr_daily_visuals import intel_coloured_candidates, intel_expert, intel_expert_maybe_visible, intel_station_expert, recommended_tech
 from wjdr_ui_components import runtime_log_matches
+from wjdr_maintenance import MaintenanceRun, active_maintenance, maintenance_image, maintenance_scope
 from wjdr_recognition_debug import operation_trace, recognition_scope
 from wjdr_daily_expedition import ExpeditionClaimLedger, run_expedition_claim
 from wjdr_daily_intel import IntelExpertLedger, match_hero_preview_any_level, match_hero_victory, match_selected_hero_battle
@@ -936,6 +937,7 @@ class MainWindow(FrontendLayout, ScoreboardUI, ScheduleUI, FortressUI, BearUI, Q
         self.signals.devices.connect(self._apply_devices)
         self.signals.image.connect(self._apply_image)
         self.signals.running.connect(self._set_running)
+        self.signals.maintenance_result.connect(self._maintenance_ready)
         self.signals.clicks.connect(lambda count: self.click_count.setText(str(count)))
         self.signals.red_packet_state.connect(lambda text: self.red_packet_state_label.setText(text))
         self.signals.daily_task_state.connect(lambda text: self.daily_task_state_label.setText(text))
@@ -952,6 +954,8 @@ class MainWindow(FrontendLayout, ScoreboardUI, ScheduleUI, FortressUI, BearUI, Q
         self._log_for_device(device, message)
 
     def _log_for_device(self, device: str, message: str, *, level: str = "INFO") -> None:
+        if (run := active_maintenance()) is not None and device == run.device:
+            run.event("运行日志", level, {"text": message})
         stamp = time.strftime("%H:%M:%S")
         self.signals.log.emit(f"[{stamp}] [{device}] [{level}] {message}")
 
@@ -1717,7 +1721,9 @@ class MainWindow(FrontendLayout, ScoreboardUI, ScheduleUI, FortressUI, BearUI, Q
                     directory.mkdir(parents=True, exist_ok=True)
                     stamp = time.strftime("%Y%m%d-%H%M%S")
                     path = directory / f"{clean_name(label)}_{stamp}_{os.getpid()}_{time.time_ns()}.png"
-                    image.crop(box).save(path, optimize=True)
+                    crop = image.crop(box)
+                    maintenance_image(crop, "巨兽节点证据", label=label, box=box)
+                    crop.save(path, optimize=True)
                     prune_runtime_evidence(directory, 24)
                     with (directory / "run-notes.md").open("a", encoding="utf-8") as handle:
                         handle.write(f"- {time.strftime('%Y-%m-%d %H:%M:%S')} `{path.name}` — {note}\n")
@@ -4293,8 +4299,19 @@ class MainWindow(FrontendLayout, ScoreboardUI, ScheduleUI, FortressUI, BearUI, Q
         if self.worker and self.worker.is_alive():
             QMessageBox.information(self, APP_NAME, "当前窗口已有任务正在运行。")
             return
+        if getattr(self, "_maintenance_in_progress", False):
+            QMessageBox.information(self, APP_NAME, "检修包正在写入，请等压缩包生成后再启动任务。")
+            return
         self.stop_event.clear()
         self.signals.clicks.emit(0)
+        maintenance_check = getattr(self, "maintenance_check", None)
+        record_requested = maintenance_check is not None and maintenance_check.isChecked()
+        if record_requested:
+            self._maintenance_in_progress = True
+            maintenance_check.setEnabled(False)
+            self._last_maintenance_pack = None
+            self.maintenance_open.setEnabled(False)
+            self.maintenance_status.setText("正在记录本次任务 · 停止后生成检修包")
 
         # Do not use the raw ADB serial as the lock key: MuMu may report one
         # Android instance through more than one serial.  ``connect`` has
@@ -4306,34 +4323,38 @@ class MainWindow(FrontendLayout, ScoreboardUI, ScheduleUI, FortressUI, BearUI, Q
         except Exception:
             lease_key = f"adb:{device.lower()}"
 
-        def protected() -> None:
+        def run_task() -> str:
             lease = DeviceLease(lease_key)
             if not lease.acquire():
                 if scheduled:
                     schedule_state("failed", "该手机已被另一个窗口占用，未启动重复任务")
                 self.log(f"实例 {device} 已被另一个窗口占用，本窗口未启动任务。")
                 self.signals.alert.emit(APP_NAME, f"{device} 已在另一个助手窗口运行。\n为防止重复点击，本窗口未启动任务。")
-                return
+                return "实例已被占用"
+            outcome = "完成"
             try:
                 if expected_identity is not None:
                     from wjdr_beast_supervision import verify_bound_identity
                     if not self.adb or not verify_bound_identity(self.adb, device, expected_identity):
                         self.log(f"实例 {device} 实时身份与启动账号不符或无法确认；未执行游戏操作。")
-                        return
+                        return "实例身份未确认"
                 if self.stop_event.is_set():
-                    return
+                    return "开始前停止"
                 if not schedule_state("running", "已核验手机并取得独占权限；仅触发一次"):
-                    return
+                    return "预约状态已变化"
                 self.signals.running.emit(True, running_text)
-                with recognition_scope(self._recognition_debug, device, running_text):
-                    operation_trace("任务", phase="开始执行")
-                    try:
-                        callback()
-                    finally:
-                        operation_trace("任务", phase="已退出任务流程", stop_requested=self.stop_event.is_set())
+                operation_trace("任务", phase="开始执行")
+                try:
+                    callback()
+                    if self.stop_event.is_set():
+                        outcome = "停止"
+                finally:
+                    operation_trace("任务", phase="已退出任务流程", stop_requested=self.stop_event.is_set())
             except InterruptedError:
+                outcome = "停止"
                 self.log("任务已取消；未重试或重放后续输入。")
             except Exception as exc:
+                outcome = f"异常 · {type(exc).__name__}"
                 if scheduled:
                     try:
                         schedule_state("failed", f"流程异常结束：{type(exc).__name__}: {exc}")
@@ -4353,12 +4374,51 @@ class MainWindow(FrontendLayout, ScoreboardUI, ScheduleUI, FortressUI, BearUI, Q
                         schedule_state("finished", "任务流程已结束或用户停止；不会再次自动启动")
                     except Exception as exc:
                         self.log(f"定时任务结束记录写入失败：{exc}；不会重放启动")
+            return outcome
+
+        def protected() -> None:
+            run = None
+            outcome = "异常结束"
+            try:
+                if record_requested:
+                    player = self.adb.player_for_device(device) if self.adb else None
+                    emulator = {key: player[key] for key in ("index", "android_version") if key in (player or {})}
+                    try:
+                        run = MaintenanceRun(CONFIG_DIR / "maintenance", version=APP_VERSION,
+                                             device=device, task=running_text, emulator=emulator)
+                    except OSError as error:
+                        self.signals.maintenance_result.emit(None, f"无法创建检修记录 · {error}")
+                        schedule_state("failed", "无法创建检修记录，未启动任务")
+                        return
+                    self._maintenance_run = run
+                    run.event("任务", "启动", {"scheduled": bool(scheduled)})
+                with maintenance_scope(run), recognition_scope(self._recognition_debug, device, running_text):
+                    outcome = run_task()
+            finally:
+                pending = False
+                try:
+                    if run is not None:
+                        result = run.finish(outcome)
+                        pending = result is None
+                finally:
+                    if record_requested:
+                        self._maintenance_run = None
+                        self._maintenance_in_progress = pending
+                if pending:
+                    self.signals.maintenance_result.emit(run, "")
+                elif run is not None:
+                    self.signals.maintenance_result.emit(*result)
 
         self.worker = threading.Thread(target=protected, daemon=True)
         self.worker.start()
 
-    def stop_all(self) -> None:
+    def _request_runtime_stop(self, reason: str) -> None:
+        if (run := getattr(self, "_maintenance_run", None)) is not None:
+            run.event("任务", "请求停止", {"reason": reason})
         self.stop_event.set()
+
+    def stop_all(self) -> None:
+        self._request_runtime_stop("停止当前")
         self._cancel_managed_beast()
         try:
             if self.adb and hasattr(self, "schedule_path"):
@@ -4673,7 +4733,7 @@ class MainWindow(FrontendLayout, ScoreboardUI, ScheduleUI, FortressUI, BearUI, Q
         while not self.closing.is_set():
             down = bool(user32.GetAsyncKeyState(0x77) & 0x8000)
             if down and not was_down:
-                self.stop_event.set()
+                self._request_runtime_stop("F8")
                 self._cancel_managed_beast()
                 try:
                     for path in (self.schedule_path, schedules.job_path(schedules.STAMINA_FEAST, self.schedule_path)):
@@ -4691,6 +4751,14 @@ class MainWindow(FrontendLayout, ScoreboardUI, ScheduleUI, FortressUI, BearUI, Q
         return self.adb.device if self.adb else ""
 
     def closeEvent(self, event: Any) -> None:
+        if getattr(self, "_maintenance_in_progress", False):
+            if not self.closing.is_set():
+                self.closing.set()
+                self._request_runtime_stop("关闭窗口")
+                self._cancel_managed_beast()
+            event.ignore()
+            QTimer.singleShot(250, self.close)
+            return
         self.stable_update.cancel()
         self._recognition_debug.enabled.clear()
         self._flush_recognition_debug()

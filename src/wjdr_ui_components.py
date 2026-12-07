@@ -71,6 +71,7 @@ class UiSignals(QObject):
     devices = Signal(object, str)
     image = Signal(object)
     running = Signal(bool, str)
+    maintenance_result = Signal(object, str)
     clicks = Signal(int)
     red_packet_state = Signal(str)
     daily_task_state = Signal(str)

@@ -18,6 +18,7 @@ from weakref import finalize
 
 from PIL import Image
 from wjdr_recognition_debug import input_trace
+from wjdr_maintenance import active_maintenance
 
 WORKER_FLAG = "--wjdr-ipc-worker"
 MAX_PIXELS = 12_000_000
@@ -336,9 +337,14 @@ class IpcScreenshots:
     def screenshot(self, target, serial, timeout):
         if not serial:
             raise self._error_type("尚未选择模拟器设备。")
+        record = active_maintenance()
+        if record is not None and record.device != serial:
+            record = None
         timeout = min(20, max(0.1, timeout))
         deadline = time.monotonic() + timeout
         if not self._lock.acquire(timeout=timeout):
+            if record is not None:
+                record.event("抓帧", "MuMu IPC 排队超时", {"timeout_s": timeout})
             raise self._error_type("MuMu IPC 截图排队超时")
         try:
             for attempt in range(2):
@@ -347,17 +353,25 @@ class IpcScreenshots:
                     session = self._open(target, serial, deadline)
                     self._sessions[serial] = session
                 try:
-                    return session.screenshot(min(FRAME_ATTEMPT_SECONDS, _remaining(deadline)))
-                except (EOFError, OSError, ValueError):
+                    image = session.screenshot(min(FRAME_ATTEMPT_SECONDS, _remaining(deadline)))
+                    break
+                except (EOFError, OSError, ValueError) as exc:
+                    if record is not None:
+                        record.event("抓帧", "MuMu IPC 读取失败", {"attempt": attempt + 1, "error": type(exc).__name__})
                     self._sessions.pop(serial).close()
                     if attempt or time.monotonic() >= deadline:
                         raise
                     # Reopen once on the same boot and read a new frame.
                     # Identity and SDK startup failures never retry here.
         except (EOFError, OSError, ValueError, RuntimeError, KeyError) as exc:
+            if record is not None:
+                record.event("抓帧", "MuMu IPC", {"error": type(exc).__name__, "message": str(exc)})
             raise self._error_type(f"MuMu IPC 抓帧失败 · {exc}") from exc
         finally:
             self._lock.release()
+        if record is not None:
+            record.image(image, "MuMu IPC", game_display=self._game_display, retry=attempt)
+        return image
 
     def close(self):
         with self._lock:

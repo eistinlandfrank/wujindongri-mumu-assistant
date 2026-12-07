@@ -19,6 +19,7 @@ import tempfile
 
 from PIL import Image, ImageOps
 from wjdr_recognition_debug import ocr_trace
+from wjdr_maintenance import maintenance_image
 
 _TIME = re.compile(r'(?<![0-9A-Za-z])(\d{1,3}):(\d{2}):(\d{2})(?![0-9A-Za-z])')
 
@@ -71,6 +72,7 @@ def _read_ocr_lines(image: Image.Image, *, timeout: float = 5.0) -> list[str]:
                 prepared = prepared.resize((640, max(1, round(prepared.height * factor))), Image.Resampling.LANCZOS)
                 prepared = ImageOps.expand(prepared, border=20, fill='white')
             prepared.save(path)
+            maintenance_image(prepared, "倒计时 OCR 输入")
             output = subprocess.run(
                 ['powershell', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
                  '-File', str(script), '-ImagePath', str(path)],

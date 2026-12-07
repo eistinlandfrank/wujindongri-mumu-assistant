@@ -32,10 +32,11 @@ from PIL import Image, ImageChops, ImageStat
 
 from wjdr_mumu_ipc import IpcScreenshots
 from wjdr_recognition_debug import input_trace, recognition_debug_enabled, recognition_trace
+from wjdr_maintenance import active_maintenance
 
 
 APP_NAME = "无尽冬日 MuMu 助手"
-APP_VERSION = "6.0.28"
+APP_VERSION = "6.0.29"
 GAME_PACKAGE = "com.gof.china"
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 CONFIG_DIR = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "WJDRMuMuAssistant"
@@ -3244,6 +3245,18 @@ class MuMuADB:
         self.device_boot_ids: dict[str, str] = {}
 
     def _run(self, args: list[str], timeout: float = 20, binary: bool = False) -> bytes | str:
+        record = active_maintenance()
+        if record is not None:
+            directed = len(args) >= 2 and args[0] == "-s"
+            command = args[2:] if directed else args
+            # Keep the command category and result. Input coordinates are
+            # traced separately, and readbacks can contain Android identifiers.
+            category = command[:1]
+            if category == ["shell"] and len(command) > 1:
+                category = ["shell", command[1].partition(" ")[0]]
+            fields = {"command": category, "timeout_s": timeout,
+                      "other_device_probe": directed and args[1] != record.device}
+            record.event("ADB", "发出命令", fields)
         try:
             proc = subprocess.run(
                 [self.adb_path, *args],
@@ -3253,7 +3266,11 @@ class MuMuADB:
                 creationflags=CREATE_NO_WINDOW,
             )
         except (OSError, subprocess.TimeoutExpired) as exc:
+            if record is not None:
+                record.event("ADB", "命令失败", {"command": category, "error": type(exc).__name__})
             raise AdbError(f"ADB 执行失败：{exc}") from exc
+        if record is not None:
+            record.event("ADB", "命令返回", {"command": category, "returncode": proc.returncode})
         if proc.returncode != 0:
             output = proc.stdout.decode("utf-8", "replace").strip()
             raise AdbError(output or f"ADB 返回错误码 {proc.returncode}")
@@ -3706,6 +3723,10 @@ def match_template(
         recognition_trace("识图", template_path.name, min_score=threshold, hit=False, reason="模板无法读取")
         return None, 0.0
     screen_array = _screenshot_grayscale_cached(screenshot)
+    if (record := active_maintenance()) is not None:
+        record.image(screenshot, "识图输入", template=template_path.name)
+        record.image(Image.fromarray(template_array), "模板缓存", template=template_path.name,
+                     key=("template", template_path, template_stat.st_mtime_ns, template_stat.st_size))
     full_screen_h, full_screen_w = screen_array.shape[:2]
     viewport = content_viewport(screenshot)
     offset_x = offset_y = 0

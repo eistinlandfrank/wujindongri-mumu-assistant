@@ -16,6 +16,7 @@ import numpy as np
 
 from wjdr_backend import CREATE_NO_WINDOW, resource_path
 from wjdr_recognition_debug import ocr_trace, recognition_debug_enabled
+from wjdr_maintenance import maintenance_image
 from wjdr_scoreboard import restore_ocr_coordinates
 
 
@@ -46,6 +47,7 @@ class _LocalChineseLine:
         return "".join(self.characters[index] for index in active), confidence
 
     def recognize(self, image):
+        maintenance_image(image, "PP-OCR 输入")
         started = time.perf_counter() if recognition_debug_enabled() else None
         size = min(768, max(16, round(image.width * 48 / image.height)))
         rgb = cv2.resize(np.asarray(image.convert("RGB")), (size, 48), interpolation=cv2.INTER_LINEAR)
@@ -171,6 +173,7 @@ class FortressOcr:
         self.frame_number += 1
         path = self.directory / f"frame-{self.frame_number}.bmp"
         image.save(path)
+        maintenance_image(image, "Windows OCR 输入", request=self.frame_number, language=language)
         request = json.dumps(
             {"id": self.frame_number, "path": str(path), "language": language}, ensure_ascii=False)
         try:

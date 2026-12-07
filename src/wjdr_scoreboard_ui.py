@@ -238,6 +238,8 @@ class ScoreboardUI:
 
     def _score_run_ocr(self, path, language='zh-Hans-CN'):
         import json
+        from wjdr_maintenance import maintenance_image
+        from wjdr_recognition_debug import ocr_trace
         process = subprocess.Popen(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
                                     "-File", str(resource_path("assets/scoreboard_ocr.ps1")),
                                     "-ImagePath", str(path), "-Language", language],
@@ -254,7 +256,11 @@ class ScoreboardUI:
         from PIL import Image
         with Image.open(path) as image:
             width, height = image.size
-        return scores.restore_ocr_coordinates(json.loads(out.decode("utf-8-sig")), width, height)
+            maintenance_image(image, "备战榜单 OCR 输入", language=language)
+        lines = scores.restore_ocr_coordinates(json.loads(out.decode("utf-8-sig")), width, height)
+        ocr_trace("Windows OCR/备战榜单", [line.get("text", "") for line in lines],
+                  size=(width, height), language=language)
+        return lines
 
     def _score_navigation(self, target, identity):
         from wjdr_scoreboard_identity import verify_bound_identity

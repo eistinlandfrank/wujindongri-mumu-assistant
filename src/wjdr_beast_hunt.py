@@ -11,6 +11,7 @@ import time
 import cv2
 import numpy as np
 from PIL import Image, ImageStat
+from wjdr_maintenance import active_maintenance
 
 from wjdr_backend import (
     BeastRallyMatch, BeastRallyState, BUILTIN_DAILY_TASK_REFERENCE_SIZE,
@@ -46,6 +47,8 @@ class CycleActionPositions:
             return None
         crop = np.asarray(image.crop(box).convert('L'), dtype=np.int16).copy()
         self.positions[name] = (image.size, viewport.box, point, box, crop)
+        if (record := active_maintenance()) is not None:
+            record.image(Image.fromarray(crop.astype(np.uint8)), "巨兽坐标缓存", name=name, region=box, point=point)
         return point
 
     def reuse(self, name, image, recognized_point=None):
@@ -60,13 +63,21 @@ class CycleActionPositions:
         if crop is None:
             return None  # Persisted coordinates carry no screenshot/pixel proof.
         current = np.asarray(image.crop(box).convert('L'), dtype=np.int16)
-        return point if current.shape == crop.shape and np.mean(np.abs(current-crop)) <= 12 else None
+        difference = float(np.mean(np.abs(current-crop))) if current.shape == crop.shape else None
+        hit = difference is not None and difference <= 12
+        if (record := active_maintenance()) is not None:
+            record.image(Image.fromarray(current.astype(np.uint8)), "巨兽缓存核对裁图", name=name, region=box)
+            record.event("缓存", name, {"source": "巨兽坐标", "point": point, "difference": difference,
+                                      "max_difference": 12, "hit": hit})
+        return point if hit else None
 
     def cached_point(self, name, image):
         """Reuse a first-cycle position on the identical game viewport."""
         cached = self.positions.get(name)
         if not cached or image.size != cached[0] or content_viewport(image).box != cached[1]:
             return None
+        if (record := active_maintenance()) is not None:
+            record.event("缓存", name, {"source": "巨兽坐标", "point": cached[2], "viewport": cached[1]})
         return cached[2]
 
     def refresh_recognized(self, name, image, point):
@@ -157,6 +168,8 @@ def load_beast_route_coordinates(identity, level, image, positions, *, directory
                 return None
             prepared[name] = (image.size, viewport, tuple(point), None, None)
         positions.positions.update(prepared)
+        if (record := active_maintenance()) is not None:
+            record.event("缓存", "读取巨兽路线", {"viewport": viewport, "points": points, "level": level})
         return payload['select_three']
     except (OSError, ValueError, TypeError, KeyError, json.JSONDecodeError):
         return None

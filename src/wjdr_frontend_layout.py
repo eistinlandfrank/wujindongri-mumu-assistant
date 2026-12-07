@@ -39,6 +39,7 @@ from wjdr_backend import (
 from wjdr_ui_appearance import APPEARANCE_MODES, THEMES, ApplicationAppearance
 from wjdr_banquet_ui import BanquetUI
 from wjdr_dead_shot_ui import DeadShotUI
+from wjdr_maintenance import MaintenanceRun
 from wjdr_recognition_debug import RecognitionDebug
 from wjdr_stable_update_ui import StableUpdateCard
 from wjdr_ui_components import (
@@ -867,6 +868,22 @@ class FrontendLayout(BanquetUI, DeadShotUI):
         filters.addWidget(self.log_level_filter)
         filters.addWidget(self.log_keyword, 1)
         layout.addLayout(filters)
+        maintenance = QHBoxLayout()
+        self.maintenance_check = QCheckBox("检修模式")
+        self.maintenance_check.setToolTip("在复现前勾选。记录本窗口下一次任务的画面、缓存图、操作和 OCR。")
+        self.maintenance_status = QLabel("勾选后启动任务，结束时生成本地 ZIP")
+        self.maintenance_status.setWordWrap(True)
+        self.maintenance_status.setObjectName("muted")
+        self.maintenance_status.setToolTip("压缩包可能含游戏聊天和昵称，分享前请检查。")
+        self._last_maintenance_pack = None
+        self.maintenance_open = QPushButton("打开检修包")
+        self.maintenance_open.setObjectName("softButton")
+        self.maintenance_open.setEnabled(False)
+        self.maintenance_open.clicked.connect(self._open_maintenance_pack)
+        maintenance.addWidget(self.maintenance_check)
+        maintenance.addWidget(self.maintenance_status, 1)
+        maintenance.addWidget(self.maintenance_open)
+        layout.addLayout(maintenance)
         refresh_log = QTimer(page)
         refresh_log.setSingleShot(True)
         refresh_log.setInterval(150)
@@ -884,6 +901,34 @@ class FrontendLayout(BanquetUI, DeadShotUI):
     def _flush_recognition_debug(self) -> None:
         for device, message in self._recognition_debug.drain():
             self._log_for_device(device, message, level="DEBUG")
+
+    def _maintenance_ready(self, path, warning: str) -> None:
+        if isinstance(path, MaintenanceRun):
+            result = path.archive_result()
+            if result is None:
+                self.maintenance_status.setText("任务已结束 · 正在写入检修包")
+                QTimer.singleShot(250, self, lambda: self._maintenance_ready(path, warning))
+                return
+            self._maintenance_in_progress = False
+            path, warning = result
+        self.maintenance_check.setEnabled(True)
+        if path is not None:
+            self._last_maintenance_pack = path
+            self.maintenance_open.setEnabled(True)
+            status = f"检修包已生成 · {path.name}"
+            self.maintenance_open.setToolTip(str(path))
+        else:
+            status = "检修包尚未生成"
+        self.maintenance_status.setText(f"{status} · {warning}" if warning else status)
+
+    def _open_maintenance_pack(self) -> None:
+        path = self._last_maintenance_pack
+        if path is None:
+            return
+        try:
+            os.startfile(path)
+        except OSError as error:
+            self.maintenance_status.setText(f"无法打开检修包 · {error}")
 
     def _build_about_page(self) -> QWidget:
         page = QScrollArea()

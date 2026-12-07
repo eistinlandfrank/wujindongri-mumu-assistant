@@ -153,4 +153,4 @@ class BanquetUI:
         _, identity = self._selected_mumu_account()
         run = self._banquet_runs.get(identity)
         if run and run.worker is self.worker and run.worker and run.worker.is_alive():
-            self.stop_event.set()
+            self._request_runtime_stop("停止赴宴")
