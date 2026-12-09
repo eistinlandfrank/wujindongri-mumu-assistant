@@ -219,6 +219,10 @@ class FrontendLayout(BanquetUI, DeadShotUI):
         self.device_manager_button.setObjectName("secondaryButton")
         self.device_manager_button.clicked.connect(self._open_device_manager)
         device_bar.addWidget(self.device_manager_button)
+        root_button = QPushButton("Root 管理")
+        root_button.setObjectName("secondaryButton")
+        root_button.clicked.connect(self._open_mumu_root)
+        device_bar.addWidget(root_button)
         self.status_pill = QLabel("●  正在连接")
         self.status_pill.setObjectName("statusPill")
         self.status_pill.setProperty("statusKind", "idle")
@@ -948,7 +952,7 @@ class FrontendLayout(BanquetUI, DeadShotUI):
         title = QLabel(f"{APP_NAME}  {APP_VERSION}")
         title.setObjectName("sectionTitle")
         text = QLabel(
-            "这是一个使用 MuMu IPC 取帧、识图和 ADB 模拟点击的本地工具。\n\n"
+            "这是一个使用 MuMu IPC 取帧和输入的本地识图工具。\n\n"
             "• 不读取游戏内存，不修改 APK，不读取账号密码。\n"
             "• 每个窗口绑定一个独立 ADB 端口，同一实例带跨进程占用锁。\n"
             "• 游戏画面自动归一化；具体账号与分辨率仍需首次运行核验。\n"

@@ -9,7 +9,9 @@
 | 主窗口页面的创建、布局和样式 | `wjdr_frontend_layout.py` |
 | 截图控件、设置对话框、界面信号和全局主题 | `wjdr_ui_components.py`、`wjdr_ui_appearance.py` |
 | 桌面工作流共用的超时和重试常量 | `wjdr_runtime_config.py` |
-| ADB、设备身份、持久化和底层图像识别 | `wjdr_backend.py` |
+| 只读 ADB、设备身份、持久化和底层图像识别 | `wjdr_backend.py` |
+| MuMu IPC 抓帧、触控、按键和文本输入 | `wjdr_mumu_ipc.py` |
+| MuMu 实例枚举与 Root 管理 | `wjdr_mumu_manager.py`、`wjdr_mumu_root_ui.py` |
 | 野兽状态和账本语义 | `wjdr_beast_hunt.py`、`wjdr_beast_supervision.py` |
 | 联盟战争打熊、绿加号扫描、出征记账和预约界面 | `wjdr_bear_war.py`、`wjdr_bear.py`、`wjdr_bear_ui.py` |
 | 每日情报、探险及视觉辅助 | `wjdr_daily_intel.py`、`wjdr_daily_expedition.py`、`wjdr_daily_visuals.py` |

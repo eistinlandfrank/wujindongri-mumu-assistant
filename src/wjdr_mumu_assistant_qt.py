@@ -4487,6 +4487,13 @@ class MainWindow(FrontendLayout, ScoreboardUI, ScheduleUI, FortressUI, BearUI, Q
         except OSError as exc:
             QMessageBox.warning(self, APP_NAME, f"无法打开独立窗口：{exc}")
 
+    def _open_mumu_root(self) -> None:
+        from wjdr_backend import installed_mumu_managers
+        from wjdr_mumu_root_ui import MuMuRootDialog
+
+        managers = installed_mumu_managers(self.adb.manager_path if self.adb else None)
+        MuMuRootDialog(self, managers).exec()
+
     def _open_device_manager(self) -> None:
         dialog = LightSettingsDialog(self)
         dialog.setWindowTitle("多手机窗口 · 每台设备独立运行")

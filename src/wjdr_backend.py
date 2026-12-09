@@ -30,8 +30,9 @@ import cv2
 import numpy as np
 from PIL import Image, ImageChops, ImageStat
 
-from wjdr_mumu_ipc import IpcScreenshots
-from wjdr_recognition_debug import input_trace, recognition_debug_enabled, recognition_trace
+from wjdr_mumu_ipc import IpcScreenshots, legacy_input
+from wjdr_mumu_manager import ManagerError, launch_app, manager_players
+from wjdr_recognition_debug import recognition_debug_enabled, recognition_trace
 from wjdr_maintenance import active_maintenance
 
 
@@ -3167,6 +3168,13 @@ def _mumu_root_for_adb(adb_path: str) -> Path | None:
     return None
 
 
+def installed_mumu_managers(extra=None) -> list[Path]:
+    paths = [root / "nx_main/MuMuManager.exe" for root in _mumu_install_roots()]
+    if extra:
+        paths.append(Path(extra))
+    return list(dict.fromkeys(path.resolve() for path in paths if path.is_file()))
+
+
 MUMU_ADB_PATHS = ("shell/adb.exe", "nx_main/adb.exe", "nx_device/12.0/shell/adb.exe",
                   "nx_device/15.0/shell/adb.exe")
 
@@ -3252,6 +3260,13 @@ class MuMuADB:
         self.device_boot_ids: dict[str, str] = {}
 
     def _run(self, args: list[str], timeout: float = 20, binary: bool = False) -> bytes | str:
+        command = args[2:] if len(args) >= 2 and args[0] == "-s" else args
+        if command[:1] in (["shell"], ["exec-out"]) and re.search(
+            r"(?:^|[;&|]\s*)(?:cmd\s+)?(?:input\b|sendevent\b|monkey\b|"
+            r"am\s+start\b|service\s+call\s+clipboard\b)",
+            " ".join(command[1:]).lstrip(),
+        ):
+            raise AdbError("模拟器输入只允许使用 MuMu IPC")
         record = active_maintenance()
         if record is not None:
             directed = len(args) >= 2 and args[0] == "-s"
@@ -3286,52 +3301,10 @@ class MuMuADB:
     def _manager_players(self) -> list[dict[str, Any]]:
         if not self.manager_path:
             return []
-        # MuMuManager is a separate Qt application with its own plugins.
-        # Do not pass this process's Qt platform/plugin overrides to it.
-        manager_env = {
-            key: value for key, value in os.environ.items()
-            if not key.upper().startswith("QT_QPA_")
-            and key.upper() not in {"QT_PLUGIN_PATH", "QT_CONF_PATH"}
-        }
         try:
-            proc = subprocess.run(
-                [self.manager_path, "info", "-v", "all"],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                timeout=12,
-                creationflags=CREATE_NO_WINDOW,
-                env=manager_env,
-            )
-            output = proc.stdout.decode("utf-8", "replace")
-        except (OSError, subprocess.TimeoutExpired):
+            return manager_players(self.manager_path, timeout=12)
+        except ManagerError:
             return []
-        players: list[dict[str, Any]] = []
-
-        def collect(value: Any) -> None:
-            if isinstance(value, dict):
-                if "index" in value and ("adb_port" in value or "is_process_started" in value):
-                    players.append(value)
-                else:
-                    for nested in value.values():
-                        collect(nested)
-            elif isinstance(value, list):
-                for nested in value:
-                    collect(nested)
-
-        decoder, position = json.JSONDecoder(), 0
-        while position < len(output):
-            match = re.search(r"[\[{]", output[position:])
-            if not match:
-                break
-            start = position + match.start()
-            try:
-                value, end = decoder.raw_decode(output, start)
-            except json.JSONDecodeError:
-                position = start + 1
-                continue
-            collect(value)
-            position = end
-        return players
 
     def _candidate_ports(self) -> list[int]:
         ports = {7555, 16384}
@@ -3591,29 +3564,27 @@ class MuMuADB:
         return ["-s", self.device, *args]
 
     def shell(self, command: list[str], timeout: float = 20) -> str:
-        args = self._device_args(["shell", *command])
-        operation = self._shell_operation(command) if recognition_debug_enabled() else None
-        if operation is None:
-            return str(self._run(args, timeout=timeout))
-        with input_trace("ADB", timeout_s=timeout, **operation):
-            return str(self._run(args, timeout=timeout))
+        try:
+            operation = legacy_input(command)
+        except ValueError as exc:
+            raise AdbError(str(exc)) from exc
+        if operation is not None:
+            self._send_input(*operation, timeout=timeout)
+            return ""
+        return str(self._run(self._device_args(["shell", *command]), timeout=timeout))
 
-    @staticmethod
-    def _shell_operation(command):
-        if len(command) >= 2 and command[0] == "input":
-            action = command[1]
-            if action == "text":
-                return {"action": action, "length": sum(map(len, command[2:]))}
-            if action in ("tap", "swipe", "keyevent", "keycombination", "motionevent"):
-                return {"action": action, "args": command[2:]}
-            return {"action": "input"}
-        if command and command[0] == "monkey" and GAME_PACKAGE in command:
-            return {"action": "启动游戏"}
-        if len(command) == 1 and command[0].startswith("input tap "):
-            points = re.findall(r"(?:^|;\s*)input tap (-?\d+) (-?\d+)(?=;|$)", command[0])
-            if points:
-                return {"action": "连续点击", "points": [tuple(map(int, point)) for point in points]}
-        return None
+    def _send_input(self, action, values, *, timeout):
+        if not self.device:
+            raise AdbError("尚未选择模拟器设备。")
+        if action in ("taps", "keyevent", "keycombination", "text"):
+            # Keep warm requests short; first bind is also bounded by the caller.
+            input_timeout = 0.7 if action == "taps" and values[2] == 1 else 1.3
+        else:
+            input_timeout = values[-1] / 1000 + 0.7
+        self._ipc_screenshots.input(
+            self, self.device, action, values, min(timeout, input_timeout + 2),
+            response_timeout=input_timeout,
+        )
 
     def screen_size(self) -> tuple[int, int]:
         matches = re.findall(r"(\d+)x(\d+)", self.shell(["wm", "size"]))
@@ -3634,16 +3605,20 @@ class MuMuADB:
             return False
 
     def launch_game(self) -> None:
-        self.shell(["monkey", "-p", GAME_PACKAGE, "-c", "android.intent.category.LAUNCHER", "1"], timeout=20)
+        index = self._ipc_screenshots.manager_index(self, self.device, timeout=3)
+        try:
+            launch_app(self.manager_path, str(index), GAME_PACKAGE)
+        except ManagerError as exc:
+            raise AdbError(f"MuMu 启动游戏失败 · {exc}") from exc
 
     def screenshot(self, *, timeout: float = 20, device: str | None = None) -> Image.Image:
         return self._ipc_screenshots.screenshot(self, device or self.device, timeout)
 
     def tap(self, x: int, y: int) -> None:
-        self.shell(["input", "tap", str(int(x)), str(int(y))], timeout=10)
+        self._send_input("taps", (int(x), int(y), 1, 0), timeout=5)
 
     def back(self) -> None:
-        self.shell(["input", "keyevent", "4"], timeout=10)
+        self._send_input("keyevent", (4,), timeout=5)
 
     def device_summary(self, device: str) -> dict[str, Any]:
         target = self.clone_for_device(device)

@@ -286,10 +286,16 @@ class FastVisionEngine:
 
 def capture_mumu(device: str, adb_path: str | None = None, timeout: float = 20.0) -> Image.Image:
     """Resolve the selected ADB transport and read one frame through MuMu IPC."""
-    target = MuMuADB(adb_path)
+    if adb_path:
+        target = MuMuADB(adb_path)
+        target.players = target._manager_players()
+    else:
+        target = MuMuADB.for_device(device)
     target.set_device(device)
-    target.players = target._manager_players()
-    return target.screenshot(timeout=timeout)
+    try:
+        return target.screenshot(timeout=timeout)
+    finally:
+        target._ipc_screenshots.close()
 
 
 def load_image(path: Path) -> Image.Image:
@@ -531,7 +537,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="WJDR fast, read-only visual inspection suite")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
-    inspect_parser = subparsers.add_parser("inspect", help="batch-match one offline or ADB frame")
+    inspect_parser = subparsers.add_parser("inspect", help="batch-match one offline or MuMu IPC frame")
     add_match_arguments(inspect_parser)
     inspect_parser.set_defaults(handler=command_inspect)
 

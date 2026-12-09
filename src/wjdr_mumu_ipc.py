@@ -11,9 +11,10 @@ import subprocess
 import sys
 import time
 from contextlib import contextmanager, nullcontext
+from decimal import Decimal
 from multiprocessing.shared_memory import SharedMemory
 from pathlib import Path
-from threading import Lock
+from threading import Lock, RLock
 from weakref import finalize
 
 from PIL import Image
@@ -23,6 +24,40 @@ from wjdr_maintenance import active_maintenance
 WORKER_FLAG = "--wjdr-ipc-worker"
 MAX_PIXELS = 12_000_000
 FRAME_ATTEMPT_SECONDS = 2.5
+# MuMu's SDK accepts Linux evdev key codes, not Android KeyEvent values.
+ANDROID_KEYS = {3: 102, 4: 158, 29: 30, 66: 28, 67: 14, 113: 29, 123: 107}
+TEXT_KEY_SETTLE_SECONDS = 0.15
+
+
+def legacy_input(command):
+    """Translate the Android input vocabulary still used by route callbacks."""
+    if not command:
+        return None
+    if command[:2] == ["cmd", "input"]:
+        command = command[1:]
+    if command[0] == "input":
+        action, *values = command[1:] or [""]
+        if action == "tap" and len(values) == 2:
+            return "taps", (*map(int, values), 1, 0)
+        if action == "swipe" and len(values) in (4, 5):
+            x, y, end_x, end_y, *duration = map(int, values)
+            duration_ms = duration[0] if duration else 300
+            if 1 <= duration_ms <= 5000:
+                return "swipe", (x, y, end_x, end_y, duration_ms)
+        if action in ("keyevent", "keycombination") and 1 <= len(values) <= 32:
+            return action, tuple(map(int, values))
+        if action == "text" and len(values) == 1:
+            return action, values[0]
+        raise ValueError("MuMu IPC 不支持请求的输入格式")
+    if len(command) == 1 and command[0].startswith("input tap "):
+        first, *rest = command[0].split("; ")
+        repeat = re.fullmatch(r"input tap (-?\d+) (-?\d+)", first)
+        if repeat and 0 < len(rest) <= 14 and len(rest) % 2 == 0:
+            delay = re.fullmatch(r"sleep (0\.\d{1,3})", rest[0])
+            if delay and all(part == rest[i % 2] for i, part in enumerate(rest)) and rest[1] == first:
+                return "taps", (*map(int, repeat.groups()), 1 + len(rest) // 2, int(Decimal(delay[1]) * 1000))
+        raise ValueError("MuMu IPC 连点格式无效")
+    return None
 
 
 def _renderer(root, version, index):
@@ -67,28 +102,105 @@ def _receive(stream):
     return json.loads(line)
 
 
-def _touch_worker(connection, dll, handle, display):
+def _input_worker(connection, dll, handle, display, current_display, expected_size):
     if display != 0:
         raise ValueError("MuMu IPC 触控需要 0 号 Android 显示")
     down, up = dll.nemu_input_event_touch_down, dll.nemu_input_event_touch_up
     down.argtypes = (ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int)
     up.argtypes = (ctypes.c_int, ctypes.c_int)
     down.restype = up.restype = ctypes.c_int
+    key_down, key_up = dll.nemu_input_event_key_down, dll.nemu_input_event_key_up
+    key_down.argtypes = key_up.argtypes = (ctypes.c_int, ctypes.c_int, ctypes.c_int)
+    key_down.restype = key_up.restype = ctypes.c_int
+    text_input = dll.nemu_input_text
+    text_input.argtypes = (ctypes.c_int, ctypes.c_int, ctypes.c_char_p)
+    text_input.restype = ctypes.c_int
     width, height = ctypes.c_int(), ctypes.c_int()
-    if dll.nemu_capture_display(handle, display, 0, ctypes.byref(width), ctypes.byref(height), None):
-        raise ValueError("MuMu IPC 触控显示尺寸未确认")
+
+    def display_size():
+        if dll.nemu_capture_display(handle, display, 0, ctypes.byref(width), ctypes.byref(height), None):
+            raise ValueError("MuMu IPC 输入显示尺寸未确认")
+        return width.value, height.value
+
+    original_size = display_size()
+    if original_size != expected_size:
+        raise ValueError("MuMu IPC 输入尺寸与已绑定的 Android 画面不一致")
+
+    def touch(start, end, duration_ms):
+        if display_size() != original_size:
+            raise ValueError("MuMu IPC 输入显示尺寸已改变")
+        if not all(0 <= x < width.value and 0 <= y < height.value for x, y in (start, end)):
+            raise ValueError("触控坐标超出已确认的游戏范围")
+        duration = duration_ms / 1000
+        steps = (duration_ms + 15) // 16
+        started = time.monotonic()
+        try:
+            if down(handle, display, *start):
+                raise ValueError("MuMu IPC 触控按下未确认")
+            for step in range(1, steps + 1):
+                progress = step / steps
+                time.sleep(max(0, started + progress * duration - time.monotonic()))
+                point = [round(a + (b - a) * progress) for a, b in zip(start, end)]
+                if down(handle, display, *point):
+                    raise ValueError("MuMu IPC 滑动未确认")
+        finally:
+            if up(handle, display):
+                raise ValueError("MuMu IPC 触控释放未确认")
+
+    def keyboard(codes, chord):
+        if not codes or any(type(code) is not int or code not in ANDROID_KEYS for code in codes):
+            raise ValueError("MuMu IPC 不支持请求的 Android 按键")
+        held = []
+        try:
+            for code in codes:
+                key = ANDROID_KEYS[code]
+                held.append(key)
+                if key_down(handle, display, key):
+                    raise ValueError("MuMu IPC 按键按下未确认")
+                if not chord and key_up(handle, display, held.pop()):
+                    raise ValueError("MuMu IPC 按键释放未确认")
+        finally:
+            failures = [key_up(handle, display, key) for key in reversed(held)]
+            if any(failures):
+                raise ValueError("MuMu IPC 按键释放未确认")
+
     connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
     with connection.makefile("rb") as requests:
         _send(connection, None)
+        last_keyboard_dispatch = None
         while command := requests.read(1):
+            if command != b"P" and current_display() != display:
+                raise ValueError("MuMu IPC 的游戏显示已改变")
             if command == b"T":
                 x, y = _receive(requests)
-                if not (type(x) is int and type(y) is int and 0 <= x < width.value and 0 <= y < height.value):
-                    raise ValueError("触控坐标超出已确认的游戏范围")
-                pressed = down(handle, display, x, y)
-                released = up(handle, display)
-                if pressed or released:
-                    raise ValueError("MuMu IPC 触控结果未确认")
+                if type(x) is not int or type(y) is not int:
+                    raise ValueError("MuMu IPC 触控坐标无效")
+                touch((x, y), (x, y), 0)
+            elif command == b"I":
+                action, values = _receive(requests)
+                if action in ("keyevent", "keycombination", "text"):
+                    # Android consumes SDK text and physical keys via separate queues.
+                    if last_keyboard_dispatch and last_keyboard_dispatch[0] != (action == "text"):
+                        time.sleep(max(0, last_keyboard_dispatch[1] + TEXT_KEY_SETTLE_SECONDS - time.monotonic()))
+                if action == "taps":
+                    x, y, count, pause_ms = values
+                    for attempt in range(count):
+                        if attempt:
+                            time.sleep(pause_ms / 1000)
+                        touch((x, y), (x, y), 0)
+                elif action == "swipe":
+                    x, y, end_x, end_y, duration = values
+                    touch((x, y), (end_x, end_y), duration)
+                elif action in ("keyevent", "keycombination"):
+                    keyboard(values, action == "keycombination")
+                elif action == "text":
+                    payload = values.encode("utf-8")
+                    if not payload or b"\0" in payload or text_input(handle, len(payload), payload):
+                        raise ValueError("MuMu IPC 文本输入未确认")
+                else:
+                    raise ValueError("MuMu IPC 输入请求无效")
+                if action in ("keyevent", "keycombination", "text"):
+                    last_keyboard_dispatch = (action == "text", time.monotonic())
             elif command != b"P":
                 raise ValueError("MuMu IPC 触控请求无效")
             _send(connection, None)
@@ -111,8 +223,9 @@ def worker_main(args):
                     display = display_for(handle, package, 0)
                     if display < 0:
                         raise ValueError("MuMu IPC 未确认当前游戏显示")
-                if options == ["touch"]:
-                    _touch_worker(connection, dll, handle, display)
+                if options[:1] == ["touch"]:
+                    current_display = (lambda: display_for(handle, package, 0)) if game_package else (lambda: display)
+                    _input_worker(connection, dll, handle, display, current_display, tuple(map(int, options[1:])))
                     return
                 shared = SharedMemory(name=name)
                 try:
@@ -138,7 +251,7 @@ def worker_main(args):
                     shared.close()
             finally:
                 dll.nemu_disconnect(handle)
-        except (AttributeError, OSError, ValueError) as exc:
+        except (AttributeError, OSError, TypeError, ValueError) as exc:
             try:
                 _send(connection, str(exc))
             except OSError:
@@ -148,7 +261,7 @@ def worker_main(args):
 def _remaining(deadline):
     left = deadline - time.monotonic()
     if left <= 0:
-        raise TimeoutError("MuMu IPC 截图超时")
+        raise TimeoutError("MuMu IPC 响应超时")
     return left
 
 
@@ -203,7 +316,7 @@ class _IpcCapture:
                 env.pop("PYINSTALLER_RESET_ENVIRONMENT", None)
                 process = subprocess.Popen(
                     [*command, str(port), token, shared.name, root, version, str(index), game_package,
-                     *(["touch"] if touch else [])],
+                     *(["touch", *map(str, size)] if touch else [])],
                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), env=env,
                 )
@@ -258,6 +371,17 @@ class _IpcCapture:
             except (OSError, EOFError, ValueError) as exc:
                 raise RuntimeError(f"MuMu IPC 触控结果未确认 · {exc}") from exc
 
+    def input_request(self, action, values, timeout):
+        fields = {"length": len(values)} if action == "text" else {"args": values}
+        with input_trace("MuMu IPC", action=action, **fields):
+            self._connection.settimeout(timeout)
+            request = json.dumps((action, values), ensure_ascii=False).encode("utf-8") + b"\n"
+            if len(request) > 4096:
+                raise ValueError("MuMu IPC 输入请求太长")
+            self._connection.sendall(b"I" + request)
+            if (reply := _receive(self._stream)) is not None:
+                raise ValueError(str(reply))
+
 
 class IpcScreenshots:
     """Own live renderer sessions for the ADB serials bound to one transport."""
@@ -269,8 +393,10 @@ class IpcScreenshots:
         self._lock = Lock()
         self._sessions = {}
         self._bindings = {}
+        self._input_lock = RLock()
+        self._inputs = {}
 
-    def _open(self, target, serial, deadline, *, touch=False):
+    def _binding(self, target, serial, deadline):
         output = str(target._run(
             ["-s", serial, "shell", "settings get secure android_id; cat /proc/sys/kernel/random/boot_id; wm size"],
             timeout=min(2, _remaining(deadline)),
@@ -320,19 +446,64 @@ class IpcScreenshots:
         binding = (identity, boot_id)
         if self._bindings.setdefault(serial, binding) != binding:
             raise ValueError("MuMu 实例已重启或改变，请重新绑定后再开始")
-        size = tuple(map(int, sizes[-1]))
+        return int(index), tuple(map(int, sizes[-1]))
+
+    def manager_index(self, target, serial, timeout):
+        if not serial:
+            raise self._error_type("尚未选择模拟器设备。")
+        deadline = time.monotonic() + timeout
+        if not self._lock.acquire(timeout=timeout):
+            raise self._error_type("MuMu 实例绑定排队超时")
+        try:
+            index, _ = self._binding(target, serial, deadline)
+            return index
+        except (OSError, ValueError, RuntimeError) as exc:
+            raise self._error_type(f"MuMu 实例绑定失败 · {exc}") from exc
+        finally:
+            self._lock.release()
+
+    def _open(self, target, serial, deadline, *, touch=False):
+        index, size = self._binding(target, serial, deadline)
         options = {"touch": True} if touch else {}
-        return _IpcCapture(target, int(index), size, game_display=self._game_display,
+        return _IpcCapture(target, index, size, game_display=self._game_display,
                            timeout=_remaining(deadline), **options)
 
     @contextmanager
     def touch_session(self, target, serial):
-        with self._lock:
-            session = self._open(target, serial, time.monotonic() + 5, touch=True)
+        with self._input_lock:
+            with self._lock:
+                session = self._open(target, serial, time.monotonic() + 5, touch=True)
+            try:
+                yield session
+            finally:
+                session.close()
+
+    def _input_session(self, target, serial, deadline):
+        session = self._inputs.get(serial)
+        if session is None:
+            if not self._lock.acquire(timeout=_remaining(deadline)):
+                raise TimeoutError("MuMu IPC 实例绑定超时")
+            try:
+                session = self._open(target, serial, deadline, touch=True)
+            finally:
+                self._lock.release()
+            self._inputs[serial] = session
+        return session
+
+    def input(self, target, serial, action, values, timeout, *, response_timeout):
+        deadline = time.monotonic() + timeout
+        if not self._input_lock.acquire(timeout=timeout):
+            raise self._error_type("MuMu IPC 输入排队超时")
         try:
-            yield session
+            session = self._input_session(target, serial, deadline)
+            session.input_request(action, values, min(response_timeout, _remaining(deadline)))
+        except (EOFError, OSError, ValueError, RuntimeError) as exc:
+            # A lost acknowledgement may follow a successful input. Never replay it.
+            if session := self._inputs.pop(serial, None):
+                session.close()
+            raise self._error_type(f"MuMu IPC 输入失败 · {exc}") from exc
         finally:
-            session.close()
+            self._input_lock.release()
 
     def screenshot(self, target, serial, timeout):
         if not serial:
@@ -374,6 +545,10 @@ class IpcScreenshots:
         return image
 
     def close(self):
+        with self._input_lock:
+            while self._inputs:
+                _, session = self._inputs.popitem()
+                session.close()
         with self._lock:
             while self._sessions:
                 _, session = self._sessions.popitem()

@@ -1584,8 +1584,6 @@ def _cropped_listing_tag(image, x, y, ocr) -> str | None:
 
 
 def _paste_alliance_tag(target, tag, stop_event, *, replace=False):
-    if target.shell(["getprop", "ro.build.version.sdk"], timeout=3).strip() != "35":
-        raise ValueError("请在当前模拟器中粘贴目标联盟短标签")
     focus_until = time.monotonic() + 2
     while time.monotonic() < focus_until:
         if stop_event.is_set() or not target.foreground_is_game():
@@ -1597,24 +1595,11 @@ def _paste_alliance_tag(target, tag, stop_event, *, replace=False):
     else:
         raise ValueError("搜索框输入状态未确认")
 
-    def integers(*values):
-        return [str(item) for value in values for item in ("i32", value)]
-
-    text = tag.encode("utf-8")
-    padded = text + b"\x00" * (4 - len(text) % 4)
-    parcel = integers(len(text), *(int.from_bytes(padded[i:i + 4], "little", signed=True)
-                                  for i in range(0, len(padded), 4)))
-    response = target.shell(
-        ["service", "call", "clipboard", "1", *integers(1, 1, -1, 1), "s16", "text/plain",
-         *integers(-1, 0, 0, 0, 0, 0, 0, 1, 1), *parcel, *integers(-1, 0, 0, 0, 0, 0),
-         "s16", "com.android.shell", *integers(-1, 0, 0)], timeout=4)
-    if not re.search(r"Parcel\(\s*00000000\b", response) or "Exception" in response:
-        raise ValueError("安卓剪贴板写入未确认")
     if stop_event.is_set() or not target.foreground_is_game():
         raise InterruptedError()
     if replace:
         target.shell(["input", "keycombination", "113", "29"], timeout=3)
-    target.shell(["input", "keyevent", "279"], timeout=3)
+    target.shell(["input", "text", tag], timeout=3)
     target.shell(["input", "keyevent", "66"], timeout=3)
 
 
