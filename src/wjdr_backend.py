@@ -37,7 +37,7 @@ from wjdr_maintenance import active_maintenance
 
 
 APP_NAME = "无尽冬日 MuMu 助手"
-APP_VERSION = "6.0.31"
+APP_VERSION = "6.0.32"
 IMAGE_MATCH_THRESHOLD = 0.85
 MUMU_PORTRAIT_SIZE = (720, 1280)
 GAME_PACKAGE = "com.gof.china"
