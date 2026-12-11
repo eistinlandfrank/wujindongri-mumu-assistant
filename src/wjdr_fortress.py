@@ -341,16 +341,29 @@ def key_return_by(run: dict, tag: str, settlement: datetime) -> datetime:
     return settlement
 
 
-def garrison_key_time(run, tag, settlement):
+def garrison_key_time(run, tag, settlement, *, target=None):
     if not run.get("check_garrison", False):
         return None
-    record = run.get("garrison_keys", {}).get(tag, {}).get(format_stamp(settlement))
-    return parse_stamp(record["due"]) if record else None
+    records = {info["target"]: parse_stamp(info["due"])
+               for stamp, info in run.get("garrison_keys", {}).get(tag, {}).items()
+               if victory_stamp(stamp) == settlement}
+    if target is not None:
+        return records.get(target)
+    if not records:
+        return None
+    received = run.get("key_mail", {}).get(tag, {})
+    claimed = {name for name, mail in received.items()
+               if mail["state"] == "claimed"
+               and (name in records or mail.get("settlement", mail["stamp"]) == format_stamp(settlement))}
+    pending = [payout for name, payout in records.items() if name not in claimed]
+    if len(records.keys() | claimed) < _key_settlement_counts(run, tag).get(settlement, 1):
+        pending.append(settlement)
+    return min(pending, default=None)
 
 
 def garrison_settlement_for_target(run, tag, name):
     if run.get("check_garrison", False):
-        return next((parse_stamp(stamp) for stamp, info in run.get("garrison_keys", {}).get(tag, {}).items()
+        return next((victory_stamp(stamp) for stamp, info in run.get("garrison_keys", {}).get(tag, {}).items()
                      if info["target"] == name), None)
     return None
 

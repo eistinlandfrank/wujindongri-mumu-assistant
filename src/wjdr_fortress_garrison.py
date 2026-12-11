@@ -9,6 +9,7 @@ import numpy as np
 from PIL import Image
 
 import wjdr_fortress as fortress
+from wjdr_backend import match_daily_city_wilderness_entry
 
 
 KINGDOM = 700
@@ -24,6 +25,10 @@ SWEEP_PAUSE_SECONDS = 2
 FIELD_BOXES = ((178, 550, 273, 617), (426, 550, 523, 617))
 FIELD_DIGITS = ((189, 567, 257, 601), (442, 567, 515, 601))
 MAP_BAR = (90, 920, 470, 1035)
+WORLD_NAV = (552, 1090, 673, 1196)
+COORDINATE_DIALOG = (135, 360, 535, 730)
+EDITOR_FOOTER = (535, 1084, 673, 1196)
+GARRISON_PANEL = (140, 268, 545, 810)
 
 
 def map_coordinate(lines):
@@ -44,8 +49,20 @@ def coordinate_form(lines):
 
 
 def coordinate_editor(lines):
-    return ("坐标" in fortress._text_in(lines, (273, 367, 400, 435))
-            and "OK" in fortress._text_in(lines, (579, 1120, 672, 1194)))
+    return _editor_confirm_point(lines) is not None
+
+
+def _editor_confirm_point(lines):
+    if not coordinate_form(lines):
+        return None
+    for row in lines:
+        if fortress.compact(row["text"]).upper() != "OK" or not row.get("words"):
+            continue
+        word = row["words"][0]
+        x, y = word["x"], word["y"]
+        if 540 <= x < 672 and 1087 <= y < 1194:
+            return round(x + word.get("width", 22) / 2), round(y + word.get("height", 22) / 2)
+    return None
 
 
 def _local_words(image, ocr, box, language="zh-Hans-CN"):
@@ -137,34 +154,48 @@ def coordinate_in_frame(image, lines, ocr):
     current = map_coordinate(lines)
     if current:
         return current
-    return _parse_coordinate(_local_words(image, ocr, (193, 966, 427, 1025)))
+    lens = _coordinate_search_button(image)
+    if lens is None:
+        return None
+    x, y = lens
+    box = (x + 15, y - 15, x + 200, y + 17)
+    local = fortress.embedded_text(ocr, image.crop(box))
+    if local and (current := _parse_coordinate((fortress.compact(local),))):
+        return current
+    return _parse_coordinate(_local_words(image, ocr, box))
 
 
-def _coordinate_search_button(lines, coordinate):
-    for row in lines:
-        if not row.get("words"):
-            continue
-        word = row["words"][0]
-        x, y = word["x"], word["y"]
-        if 90 <= x < 470 and 920 <= y < 1035:
-            if _parse_coordinate((fortress.compact(row["text"]),)) == coordinate:
-                return round(x - 20), round(y + 5)
-    return 220, 996
+def _coordinate_search_button(image):
+    icon = fortress._fortress_ui_template("garrison_coordinate_search")
+    if icon is None:
+        return None
+    position = fortress._match_fortress_ui_template(image, MAP_BAR, icon)
+    if position is None:
+        return None
+    x, y = position
+    height, width = icon.shape
+    pixels = np.asarray(image.crop((x, y, x + width, y + height)).convert("L"))
+    bright = icon >= 190
+    if (pixels[bright] >= icon[bright] - 32).mean() < .72:
+        return None
+    return x + width // 2, y + height // 2
 
 
 def previous_targets(run, now, current):
     visits = []
-    for station in run["route"][:run["index"]]:
+    for index, station in enumerate(run["route"]):
         tag = station["alliance"]
-        if tag == current:
-            continue
         eligible = {due: cutoff for due in fortress.pending_key_settlements(run, tag)
                     if (cutoff := fortress.key_return_by(run, tag, due)) > now}
         if not eligible:
             continue
         received = run.get("key_mail", {}).get(tag, {})
         missed = run.get("missed_victories", {}).get(tag, {})
-        for entry in fortress.resolved_station(run, station)["targets"]:
+        targets = fortress.resolved_station(run, station)["targets"]
+        reward_count = sum(fortress._key_settlement_counts(run, tag).values())
+        claimed = run.get("mail", {}).get(tag, {})
+        identified = run.get("victory_targets", {}).get(tag, {})
+        for entry in targets:
             name = f"{entry['kind']}{entry['number']}"
             if name not in MAP_POINTS or name in received or name in missed:
                 continue
@@ -175,10 +206,16 @@ def previous_targets(run, now, current):
                 continue
             forecasts = [fortress.parse_stamp(row["arrival"]) + fortress.KEY_MAIL_DELAY
                          for row in run.get("march_timing_history", {}).get(tag, []) if row["target"] == name]
+            forecasts.extend(fortress.victory_stamp(receipt) + fortress.KEY_MAIL_DELAY
+                             for receipt, target in identified.items() if target == name
+                             and claimed.get(receipt) == "claimed")
             ranked = [cutoff for due, cutoff in eligible.items() if any(
                 abs(due - forecast) <= 2 * fortress.MARCH_TIME_TOLERANCE for forecast in forecasts)]
+            if tag == current and index >= run["index"] and reward_count + len(missed) < len(targets) and not ranked:
+                continue
             visits.append((min(ranked or eligible.values()), not bool(ranked), tag, name))
-    return [(tag, name) for _, _, tag, name in sorted(visits)]
+    return [(tag, name) for _, _, tag, name in
+            sorted(visits, key=lambda visit: (visit[0], visit[1], visit[2] != current, visit[2], visit[3]))]
 
 
 def record_countdown(run, tag, name, expires, now) -> bool | None:
@@ -194,17 +231,30 @@ def record_countdown(run, tag, name, expires, now) -> bool | None:
     if mapped is not None:
         if mapped not in pending:
             return None
-        prior = fortress.garrison_key_time(run, tag, mapped)
+        prior = fortress.garrison_key_time(run, tag, mapped, target=name)
         if expires == prior or (expires > now and abs(expires - prior) <= tolerance):
             return False
         settle = mapped
     else:
-        unpaired = [due for due in pending if fortress.format_stamp(due) not in existing]
+        paired = {}
+        for stamp in existing:
+            due = fortress.victory_stamp(stamp)
+            paired[due] = paired.get(due, 0) + 1
+        counts = fortress._key_settlement_counts(run, tag)
+        unpaired = [due for due in pending if paired.get(due, 0) < counts.get(due, 1)]
+        tagged_receipts = run.get("victory_targets", {}).get(tag, {})
+        claimed = run.get("mail", {}).get(tag, {})
+        confirmed = {fortress.victory_stamp(receipt) + fortress.KEY_MAIL_DELAY
+                     for receipt, target in tagged_receipts.items()
+                     if target == name and claimed.get(receipt) == "claimed"}
         forecasts = [fortress.parse_stamp(row["arrival"]) + fortress.KEY_MAIL_DELAY
                      for row in run.get("march_timing_history", {}).get(tag, []) if row["target"] == name]
-        supported = [due for due in unpaired if any(abs(due - estimate) <= 2 * tolerance for estimate in forecasts)]
+        supported = [due for due in unpaired if due in confirmed] if confirmed else [
+            due for due in unpaired if any(abs(due - estimate) <= 2 * tolerance for estimate in forecasts)]
         if len(supported) == 1:
             settle = supported[0]
+        elif confirmed:
+            return None
         else:
             ordered = sorted((due for due in unpaired if abs(expires - due) <= fortress.KEY_MARCH_GAP),
                              key=lambda due: abs(expires - due))
@@ -212,7 +262,12 @@ def record_countdown(run, tag, name, expires, now) -> bool | None:
                                and abs(expires - ordered[1]) - abs(expires - ordered[0]) <= 2 * tolerance):
                 return None
             settle = ordered[0]
-    run.setdefault("garrison_keys", {}).setdefault(tag, {})[fortress.format_stamp(settle)] = {
+    slot = next((stamp for stamp, info in existing.items() if info["target"] == name), None)
+    if slot is None:
+        slot = fortress.format_stamp(settle)
+        if slot in existing:
+            slot += f"#{name}"
+    run.setdefault("garrison_keys", {}).setdefault(tag, {})[slot] = {
         "target": name, "due": fortress.format_stamp(expires),
     }
     return True
@@ -231,19 +286,27 @@ class GarrisonMap:
             raise fortress.PageNotVerified("驻防核对时间窗口已用完")
         return seconds
 
-    def _read(self):
+    def _read(self, regions):
         frame = self.target.screenshot(timeout=min(fortress.RECOVERY_SECONDS, self._remaining()))
         observed = datetime.now(fortress.SHANGHAI).replace(microsecond=0)
         image = fortress.normalize_frame(frame)
-        return frame, image, self.ocr(image), observed
+        lines = []
+        for box in regions:
+            left, top = box[:2]
+            for row in self.ocr(image.crop(box)):
+                words = [{**word, "x": word["x"] + left, "y": word["y"] + top}
+                         for word in row["words"]]
+                lines.append({**row, "words": words})
+        return frame, image, lines, observed
 
-    def _wait(self, identify, error, *, tolerance=None):
+    def _wait(self, identify, error, regions, *, tolerance=None):
         previous = None
         until = min(self.deadline, monotonic() + fortress.RECOVERY_SECONDS)
         while monotonic() < until:
-            frame, image, lines, clock = self._read()
+            frame, image, lines, clock = self._read(regions)
             result = identify(image, lines, clock)
             if result is not None and previous is not None:
+                self._remaining()
                 if tolerance is None and previous == result:
                     return frame, result
                 if tolerance is not None and abs(previous - result) <= tolerance:
@@ -262,10 +325,7 @@ class GarrisonMap:
         self.target.shell(args, timeout=min(3, self._remaining()))
 
     def _world(self, image, lines, _clock):
-        if not (fortress.game_root_picture(image) or fortress.is_game_root(lines)):
-            return None
-        coordinate = coordinate_in_frame(image, lines, self.ocr)
-        return coordinate
+        return coordinate_in_frame(image, lines, self.ocr)
 
     @staticmethod
     def _form(_image, lines, _clock):
@@ -294,54 +354,64 @@ class GarrisonMap:
 
     def read(self, name, tag):
         xy = MAP_POINTS[name]
+        search = None
+        map_regions = (MAP_BAR, WORLD_NAV)
+        dialog_regions = (COORDINATE_DIALOG, EDITOR_FOOTER)
+
         def source(image, lines, clock):
+            nonlocal search
             coordinate = self._world(image, lines, clock)
             if coordinate:
-                return coordinate
-            if fortress.game_root_picture(image) and "野外" in fortress._text_in(lines, (557, 1148, 668, 1192)):
+                search = _coordinate_search_button(image) if coordinate[1:] != xy else None
+                return coordinate if search or coordinate[1:] == xy or coordinate[0] != KINGDOM else None
+            if (match_daily_city_wilderness_entry(image, .95)[0]
+                    or (fortress.game_root_picture(image)
+                        and "野外" in fortress._text_in(lines, (557, 1148, 668, 1192)))):
                 return "town"
             return None
 
-        frame, coordinate = self._wait(source, "未确认王国地图坐标栏")
+        frame, coordinate = self._wait(source, "未确认王国地图坐标栏", map_regions)
         if coordinate == "town":
             self._tap(frame, (611, 1141))
-            frame, coordinate = self._wait(self._world, "出城后未确认野外坐标")
+            frame, coordinate = self._wait(
+                lambda image, lines, clock: result if (result := source(image, lines, clock)) != "town" else None,
+                "出城后未确认野外坐标", map_regions)
         if coordinate[0] != KINGDOM:
             raise fortress.PageNotVerified(f"王国 {coordinate[0]} 没有已核对的据点坐标")
         if coordinate[1:] != xy:
-            def map_entry(image, lines, clock):
-                current = self._world(image, lines, clock)
-                return _coordinate_search_button(lines, current) if current else None
-
-            frame, search = self._wait(map_entry, "地图坐标搜索入口未确认")
             self._tap(frame, search)
-            frame, _ = self._wait(self._form, "坐标输入框未确认")
+            frame, _ = self._wait(self._form, "坐标输入框未确认", dialog_regions)
             for x, value in zip((229, 479), xy):
                 self._tap(frame, (x, 582))
-                self._wait(self._editor, "坐标数字编辑框未确认")
+                self._wait(self._editor, "坐标数字编辑框未确认", dialog_regions)
                 self._input(["input", "keyevent", "123", "67", "67", "67", "67"])
                 self._input(["input", "text", str(value)])
-                frame, _ = self._wait(self._editor, "坐标输入回执未确认")
-                self._tap(frame, (637, 1164))
-                frame, _ = self._wait(self._form, "坐标输入未返回表单")
+                button = None
+
+                def confirm_editor(_image, lines, _clock):
+                    nonlocal button
+                    button = _editor_confirm_point(lines)
+                    return True if button else None
+
+                frame, _ = self._wait(confirm_editor, "坐标输入回执未确认", dialog_regions)
+                self._tap(frame, button)
+                frame, _ = self._wait(self._form, "坐标输入未返回表单", dialog_regions)
             frame, _ = self._wait(
                 lambda image, lines, _clock: xy if self._fields(image, lines) == xy else None,
-                "坐标表单与目标不符")
+                "坐标表单与目标不符", dialog_regions)
             self._tap(frame, (333, 702))
 
         def expires(image, lines, clock):
-            if not (fortress.game_root_picture(image) or fortress.is_game_root(lines)):
-                return None
             seconds = control_seconds(image, lines, self.ocr, name, tag)
             return clock + timedelta(seconds=seconds) if seconds is not None else None
 
-        _, due = self._wait(expires, "驻防计时、据点编号或占领联盟未确认",
+        _, due = self._wait(expires, "驻防计时、据点编号或占领联盟未确认", (MAP_BAR, GARRISON_PANEL),
                             tolerance=fortress.MARCH_TIME_TOLERANCE)
         return due
 
     def restore_world(self):
         def root(image, lines, _clock):
-            return True if fortress.game_root_picture(image) or fortress.is_game_root(lines) else None
+            return True if self._world(image, lines, _clock) or fortress.game_root_picture(image) else None
 
         def page(image, lines, clock):
             if self._editor(image, lines, clock):
@@ -352,11 +422,12 @@ class GarrisonMap:
                 return "world"
             return None
 
-        _, state = self._wait(page, "核对驻防后未能确认野外或坐标表单")
+        dialog_regions = (COORDINATE_DIALOG, EDITOR_FOOTER)
+        _, state = self._wait(page, "核对驻防后未能确认野外或坐标表单", (*dialog_regions, MAP_BAR))
         if state == "editor":
             self._input(["input", "keyevent", "4"])
-            self._wait(self._form, "关闭坐标输入后未确认表单")
+            self._wait(self._form, "关闭坐标输入后未确认表单", dialog_regions)
             state = "form"
         if state == "form":
             self._input(["input", "keyevent", "4"])
-            self._wait(root, "关闭坐标表单后未确认野外")
+            self._wait(root, "关闭坐标表单后未确认野外", (MAP_BAR,))

@@ -781,16 +781,21 @@ def _missed_victory_targets(run, station):
     return {f"{target['kind']}{target['number']}" for target in station["targets"]} & recorded.keys()
 
 
-def _check_prior_garrisons(target, ocr, stop_event, run, tag, arrivals, departures, save, notify):
+def _check_prior_garrisons(target, ocr, stop_event, run, tag, arrivals, departures, save, notify, *, finish_by=None):
     now = datetime.now(fortress.SHANGHAI)
-    next_mail = min(arrival for _, arrival in arrivals) - fortress.VICTORY_MAIL_LEAD
     recovery = timedelta(seconds=fortress.RECOVERY_SECONDS)
-    march_deadline = min([next_mail - 2 * recovery,
-                          *(departure - recovery for departure in departures if departure > now)])
+    deadlines = [departure - recovery for departure in departures if departure > now]
+    if arrivals:
+        deadlines.append(min(arrival for _, arrival in arrivals) - fortress.VICTORY_MAIL_LEAD - 2 * recovery)
+    if finish_by is not None:
+        deadlines.append(finish_by)
+    if not deadlines:
+        return
+    march_deadline = min(deadlines)
 
     def time_left(clock):
-        cutoffs = [cutoff - fortress.KEY_EXIT_PREPARATION - recovery
-                   for due, key_tag in fortress.key_windows(run) if key_tag != tag
+        cutoffs = [cutoff - (fortress.VICTORY_MAIL_LEAD if key_tag == tag else fortress.KEY_EXIT_PREPARATION) - recovery
+                   for due, key_tag in fortress.key_windows(run)
                    if (cutoff := fortress.key_return_by(run, key_tag, due)) > clock]
         return (min([march_deadline, *cutoffs]) - clock).total_seconds()
 
@@ -800,6 +805,8 @@ def _check_prior_garrisons(target, ocr, stop_event, run, tag, arrivals, departur
         visits = garrison.previous_targets(run, datetime.now(fortress.SHANGHAI), tag)
         if not visits:
             return
+        if finish_by is not None:
+            visits.sort(key=lambda visit: visit[0] != tag)
         if len(visits) > 1 and visits[0] == last_probe:
             visits = visits[1:] + visits[:1]
         for key_tag, name in visits:
@@ -807,18 +814,23 @@ def _check_prior_garrisons(target, ocr, stop_event, run, tag, arrivals, departur
             if stop_event.is_set() or time_left(clock) < garrison.PROBE_SECONDS:
                 return
             if last_probe is None:
-                notify(f"[{tag}] 行军间隙，开始轮巡前站驻防")
+                notify(f"[{tag}] 行军间隙，开始轮巡有待领钥匙的据点驻防")
             last_probe = (key_tag, name)
             mapped = fortress.garrison_settlement_for_target(run, key_tag, name)
-            old_due = fortress.garrison_key_time(run, key_tag, mapped) if mapped is not None else None
+            old_due = fortress.garrison_key_time(run, key_tag, mapped, target=name) if mapped is not None else None
             scout = garrison.GarrisonMap(target, ocr, stop_event, monotonic() + garrison.PROBE_SECONDS)
             try:
                 expires = scout.read(name, key_tag)
             except (fortress.PageNotVerified, fortress.AdbError, OSError) as error:
-                garrison.GarrisonMap(target, ocr, stop_event, monotonic() + fortress.RECOVERY_SECONDS).restore_world()
                 if last_probe not in uncertain:
                     notify(f"[{key_tag}] {name} 驻防未确认，沿用上次时间 · {error}")
                 uncertain.add(last_probe)
+                try:
+                    garrison.GarrisonMap(target, ocr, stop_event,
+                                         monotonic() + fortress.RECOVERY_SECONDS).restore_world()
+                except (fortress.PageNotVerified, fortress.AdbError, OSError) as restore_error:
+                    notify(f"[{tag}] 结束本次驻防巡查，交回邮件或行军流程恢复页面 · {restore_error}")
+                    return
                 continue
             updated = garrison.record_countdown(run, key_tag, name, expires, datetime.now(fortress.SHANGHAI))
             if updated is None:
@@ -833,7 +845,8 @@ def _check_prior_garrisons(target, ocr, stop_event, run, tag, arrivals, departur
                     notify(f"[{key_tag}] {name} 驻防归零 / 钥匙时间 {expires:%H:%M:%S}")
                 else:
                     notify(f"[{key_tag}] {name} 驻防倒计时已刷新，钥匙 {old_due:%H:%M:%S} → {expires:%H:%M:%S}")
-        if time_left(datetime.now(fortress.SHANGHAI)) < garrison.PROBE_SECONDS + garrison.SWEEP_PAUSE_SECONDS:
+        if (finish_by is not None or
+                time_left(datetime.now(fortress.SHANGHAI)) < garrison.PROBE_SECONDS + garrison.SWEEP_PAUSE_SECONDS):
             return
         stop_event.wait(garrison.SWEEP_PAUSE_SECONDS)
 
@@ -929,7 +942,7 @@ def _watch_station_marches(target, ocr, stop_event, run, station, occupied, chec
         rally_options["boarding"] = FortressBoarding(target, ocr, stop_event, run, tag, save, notify)
     if "单人" in tabs:
         rally_options.update(solo_pending=solo_pending, on_solo_empty=cancel_solo_forecasts)
-    if not (run.get("check_garrison") and run.get("take_keys", True) and "集结" in tabs):
+    if not (run.get("check_garrison") and run.get("take_keys", True)):
         return read_march_arrivals(target, ocr, stop_event, station, None, decide=decide, **rally_options)
 
     last_observed = now
@@ -949,8 +962,7 @@ def _watch_station_marches(target, ocr, stop_event, run, station, occupied, chec
         if (boarding := rally_options.get("boarding")) is not None:
             boarding.reset()
         arrivals = live_at(last_observed)
-        if (datetime.now(fortress.SHANGHAI) - last_observed
-                <= timedelta(seconds=2 * fortress.RECOVERY_SECONDS) and live_at(last_observed, "集结")):
+        if arrivals and datetime.now(fortress.SHANGHAI) - last_observed <= timedelta(seconds=2 * fortress.RECOVERY_SECONDS):
             _check_prior_garrisons(target, ocr, stop_event, run, tag, arrivals, rally_departures.values(),
                                    save, notify)
             decision = _key_during_march(run, station, arrivals, checked_keys, save, notify,
@@ -1105,7 +1117,7 @@ def claim_key_mail(target, ocr, stop_event, run, tag, save, *, settlement=None, 
             return None
         mapped = fortress.garrison_settlement_for_target(run, tag, label)
         if mapped is not None:
-            observed_due = fortress.garrison_key_time(run, tag, mapped)
+            observed_due = fortress.garrison_key_time(run, tag, mapped, target=label)
             if prior_delivery:
                 if mapped != settlement or sent is None or abs(sent - observed_due) > fortress.MARCH_TIME_TOLERANCE:
                     return None
@@ -1463,6 +1475,7 @@ def run_route(target, ocr, stop_event, run, save, *, notify, on_timeout, rate=10
     resume_marches = None
     checked_keys = set()
     mail_key_checks = set()
+    patrolled_before_keys = set()
     keys_only = run.get("keys_only", False)
     if keys_only:
         notify("仅领取已登记的钥匙 · 返回后直接等待联盟邮件")
@@ -1477,6 +1490,22 @@ def run_route(target, ocr, stop_event, run, save, *, notify, on_timeout, rate=10
             march = run.get("key_march_at") if same_wait else None
             timing = {"march_at": fortress.parse_stamp(march)} if march else {}
             current = run.get("current_alliance")
+            patrol = (current, due, tag)
+            if (not remaining_sites and not same_wait and run.get("check_garrison")
+                    and current and (not keys_only or current == tag) and patrol not in patrolled_before_keys):
+                now = datetime.now(fortress.SHANGHAI)
+                safety = timedelta(seconds=fortress.RECOVERY_SECONDS)
+                lead = fortress.VICTORY_MAIL_LEAD if current == tag else fortress.KEY_EXIT_PREPARATION
+                cutoff = fortress.key_return_by(run, tag, due) - lead - safety
+                if cutoff - now > timedelta(seconds=garrison.PROBE_SECONDS) + 2 * safety and garrison.previous_targets(run, now, current):
+                    patrolled_before_keys.add(patrol)
+                    try:
+                        if _close_known_overlay(target, ocr, stop_event) is None:
+                            _member_to_root(target, ocr, stop_event, current)
+                        _check_prior_garrisons(target, ocr, stop_event, run, current, (), (), save, notify, finish_by=cutoff)
+                    except (fortress.PageNotVerified, fortress.AdbError, OSError) as error:
+                        notify(f"[{current}] 驻防未确认，按已登记时间接续钥匙 · {error}")
+                    continue
             if not remaining_sites and not march and current != tag and current in run["keys"]:
                 timing["leave_now"] = True
             _key_visit(target, ocr, stop_event, run, tag, due, save, notify, on_timeout, rate, **timing)
