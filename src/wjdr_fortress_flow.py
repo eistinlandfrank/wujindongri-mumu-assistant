@@ -801,6 +801,8 @@ def _check_prior_garrisons(target, ocr, stop_event, run, tag, arrivals, departur
 
     last_probe = None
     uncertain = set()
+    observed = {}
+    unpaired = set()
     while not stop_event.is_set():
         visits = garrison.previous_targets(run, datetime.now(fortress.SHANGHAI), tag)
         if not visits:
@@ -832,7 +834,17 @@ def _check_prior_garrisons(target, ocr, stop_event, run, tag, arrivals, departur
                     notify(f"[{tag}] 结束本次驻防巡查，交回邮件或行军流程恢复页面 · {restore_error}")
                     return
                 continue
-            updated = garrison.record_countdown(run, key_tag, name, expires, datetime.now(fortress.SHANGHAI))
+            checked_at = datetime.now(fortress.SHANGHAI)
+            readings = observed.setdefault(key_tag, {})
+            readings[name] = expires
+            updated = garrison.record_countdown(run, key_tag, name, expires, checked_at)
+            if updated is None:
+                unpaired.add(key_tag)
+            if key_tag in unpaired and garrison.install_verified_schedule(run, key_tag, readings, checked_at):
+                save()
+                unpaired.discard(key_tag)
+                notify(f"[{key_tag}] 已按全部据点的驻防归零时间更新钥匙预约")
+                continue
             if updated is None:
                 if last_probe not in uncertain:
                     notify(f"[{key_tag}] {name} 驻防时点无法与本轮钥匙唯一对应，沿用上次时间")

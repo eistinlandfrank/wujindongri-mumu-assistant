@@ -273,6 +273,49 @@ def record_countdown(run, tag, name, expires, now) -> bool | None:
     return True
 
 
+def install_verified_schedule(run, tag, observations, now) -> bool:
+    """Use a full set of world readings as the reward schedule for this alliance."""
+    if not run.get("check_garrison") or not run.get("take_keys", True):
+        return False
+    station = next((row for row in run["route"] if row["alliance"] == tag), None)
+    if station is None or not fortress.key_settlements(run, tag):
+        return False
+    resolved = fortress.resolved_station(run, station)
+    wanted = {f"{target['kind']}{target['number']}" for target in resolved["targets"]}
+    if not wanted <= MAP_POINTS.keys():
+        return False
+    claimed = {name: fortress.parse_stamp(mail["stamp"])
+               for name, mail in run.get("key_mail", {}).get(tag, {}).items()
+               if name in wanted and mail["state"] == "claimed"}
+    if set(observations) | claimed.keys() != wanted or set(observations) & claimed.keys():
+        return False
+    tolerance = fortress.MARCH_TIME_TOLERANCE
+    if any(not now - tolerance <= due <= now + fortress.KEY_MAIL_DELAY + tolerance
+           for due in observations.values()):
+        return False
+
+    old = run.get("garrison_keys", {}).get(tag, {})
+    by_target = {entry["target"]: key for key, entry in old.items()}
+    records = {}
+    for name, due in sorted((observations | claimed).items()):
+        slot = by_target.get(name) or f"{fortress.format_stamp(due)}#{name}"
+        records[slot] = {"target": name, "due": fortress.format_stamp(due)}
+    if old == records and fortress.has_garrison_schedule(run, tag):
+        return False
+    run.setdefault("garrison_keys", {})[tag] = records
+    run.setdefault("garrison_schedule", {})[tag] = True
+    waiting = run.get("key_waiting")
+    if waiting and waiting[1] == tag:
+        pending = fortress.pending_key_settlements(run, tag)
+        if pending:
+            first = min(pending, key=lambda due: fortress.key_return_by(run, tag, due))
+            run["key_waiting"] = [fortress.format_stamp(first), tag]
+        else:
+            run.pop("key_waiting", None)
+            run.pop("key_march_at", None)
+    return True
+
+
 class GarrisonMap:
     def __init__(self, target, ocr, stop, deadline):
         self.target, self.ocr, self.stop = target, ocr, stop

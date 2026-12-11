@@ -51,12 +51,13 @@ def appointment_summary(jobs):
 def march_forecast_summary(run):
     if not run:
         return ""
+    checked_tags = {tag for tag in run.get("garrison_schedule", {}) if fortress.has_garrison_schedule(run, tag)}
     forecasts = sorted({(fortress.parse_stamp(row["arrival"]), tag, row["target"], row["tab"])
                         for key in ("march_forecast", "march_timing_history")
-                        for tag, entries in run.get(key, {}).items() for row in entries})
+                        for tag, entries in run.get(key, {}).items() if tag not in checked_tags for row in entries})
     receipts = [(tag, receipt, fortress.victory_stamp(receipt))
                 for tag, entries in run.get("mail", {}).items()
-                for receipt, state in entries.items() if state == "claimed"]
+                if tag not in checked_tags for receipt, state in entries.items() if state == "claimed"]
     tolerance = timedelta(seconds=fortress.RECOVERY_SECONDS) + fortress.MARCH_TIME_TOLERANCE
     proposed = {}
     for tag, receipt, stamp in receipts:
@@ -78,11 +79,21 @@ def march_forecast_summary(run):
         if (tag, receipt, stamp) not in matched:
             rows.append((stamp, tag, "目标待核对", f"胜利邮件 {stamp:%H:%M:%S} 已领取", "钥匙时间"))
 
+    for tag in checked_tags:
+        collected = run.get("key_mail", {}).get(tag, {})
+        for record in run["garrison_keys"][tag].values():
+            target = record["target"]
+            due = fortress.parse_stamp(record["due"])
+            detail = "驻防已核对"
+            if collected.get(target, {}).get("state") == "claimed":
+                detail += " · 钥匙已领取"
+            rows.append((due, tag, target, detail, "驻防归零 / 钥匙时间"))
+
     lines = []
     for stamp, tag, target, detail, key_label in sorted(rows):
         line = f"[{tag}] {target} · {detail}"
         if run.get("take_keys", True):
-            due = stamp + fortress.KEY_MAIL_DELAY
+            due = stamp if key_label == "驻防归零 / 钥匙时间" else stamp + fortress.KEY_MAIL_DELAY
             if key_label == "钥匙时间" and (checked := fortress.garrison_key_time(run, tag, due)) is not None:
                 due, key_label = checked, "驻防归零 / 钥匙时间"
             line += f" · {key_label} {due:%H:%M:%S}"

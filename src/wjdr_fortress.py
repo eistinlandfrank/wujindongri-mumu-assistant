@@ -278,6 +278,9 @@ def sync_key_reference(run: dict, alliance: str, peers) -> tuple[datetime, ...]:
 
 
 def return_deadline(run: dict, alliance: str, reference: dict[str, str] | None = None) -> datetime | None:
+    if has_garrison_schedule(run, alliance):
+        pending = pending_key_settlements(run, alliance, reference)
+        return min((garrison_key_time(run, alliance, due) or due for due in pending), default=None)
     reference = reference_key_times(run) if reference is None else reference
     shared = run.get("key_reference_victories", {}).get(alliance, ())
     if alliance in reference and not shared:
@@ -291,7 +294,14 @@ def return_deadline(run: dict, alliance: str, reference: dict[str, str] | None =
     return min((garrison_key_time(run, alliance, due) or due for due in estimates), default=None)
 
 
+def has_garrison_schedule(run, alliance) -> bool:
+    return bool(run.get("check_garrison") and alliance in run.get("garrison_schedule", {})
+                and run.get("garrison_keys", {}).get(alliance))
+
+
 def _key_settlement_counts(run, alliance):
+    if has_garrison_schedule(run, alliance):
+        return Counter(victory_stamp(slot) for slot in run["garrison_keys"][alliance])
     own = Counter(victory_stamp(stamp) + KEY_MAIL_DELAY
                   for stamp, state in run["mail"].get(alliance, {}).items() if state == "claimed")
     shared = Counter(parse_stamp(stamp) + KEY_MAIL_DELAY
@@ -315,8 +325,13 @@ def pending_key_settlements(run: dict, alliance: str, reference: dict[str, str] 
     settlements = key_settlements(run, alliance, reference)
     if len(settlements) > 1:
         expected = {format_stamp(due): count for due, count in _key_settlement_counts(run, alliance).items()}
-        settled = Counter(receipt.get("settlement", receipt["stamp"])
-                          for receipt in run.get("key_mail", {}).get(alliance, {}).values() if receipt["state"] == "claimed")
+        settled = Counter()
+        for name, receipt in run.get("key_mail", {}).get(alliance, {}).items():
+            if receipt["state"] != "claimed":
+                continue
+            checked = garrison_settlement_for_target(run, alliance, name) if has_garrison_schedule(run, alliance) else None
+            slot = format_stamp(checked) if checked is not None else receipt.get("settlement", receipt["stamp"])
+            settled[slot] += 1
         finished.update(stamp for stamp, count in settled.items() if stamp in expected and count >= expected[stamp])
     return tuple(due for due in settlements if format_stamp(due) not in finished)
 
@@ -325,7 +340,8 @@ def key_windows(run: dict) -> list[tuple[datetime, str]]:
     if not run.get("take_keys", True):
         return []
     reference = reference_key_times(run)
-    tags = run["mail"].keys() | reference.keys() | run.get("key_reference_victories", {}).keys()
+    tags = (run["mail"].keys() | reference.keys() | run.get("key_reference_victories", {}).keys()
+            | run.get("garrison_schedule", {}).keys())
     windows = [(due, tag) for tag in tags for due in pending_key_settlements(run, tag, reference)]
     return sorted(windows, key=lambda item: (garrison_key_time(run, item[1], item[0]) or item[0], *item))
 
