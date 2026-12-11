@@ -1150,6 +1150,7 @@ def claim_key_mail(target, ocr, stop_event, run, tag, save, *, settlement=None, 
     def row(image, lines, *, unclaimed=None):
         if not fortress.alliance_mail_selected(image, lines):
             return None
+        undecoded = None
         for line in lines:
             word = (line.get("words") or [None])[0]
             if not word or fortress.compact(line["text"]) != fortress.CONTROL_MAIL:
@@ -1157,16 +1158,26 @@ def claim_key_mail(target, ocr, stop_event, run, tag, save, *, settlement=None, 
             y = round(word["y"])
             if not (142 < word["x"] < 226 and 155 < y < 1063):
                 continue
-            body = "".join(fortress._text_in(lines, (142, y + 19, 590, y + 53)))
+            body_box = (142, y + 19, 590, y + 58)
+            body = "".join(fortress._text_in(lines, body_box))
             label = fortress._control_mail_target(body)
+            if label is None:
+                local = fortress.embedded_text(ocr, image.crop(body_box))
+                label = fortress._control_mail_target(local or "")
             sent = fortress.mail_row_stamp(image, lines, y, ocr)
+            if (label is None and unclaimed is None and not prior_delivery and undecoded is None
+                    and sent is not None and any(abs(sent - (fortress.garrison_key_time(run, tag, pending_due)
+                                                              or pending_due)) <= fortress.MARCH_TIME_TOLERANCE
+                                                 for pending_due in pending)
+                    and fortress.control_gift_visible(image, y)):
+                undecoded = (312, y + 36), None, sent
             if not outstanding(label, sent):
                 continue
             if unclaimed and ((label, sent) != (unclaimed.target, unclaimed.stamp)
                               or not fortress.control_gift_visible(image, y)):
                 continue
             return (312, y + 36), label, sent
-        return None
+        return undecoded
 
     def open_row(identify, *, immediate=False):
         frame, (point, label, listed_stamp) = fortress._wait_alliance_page(
@@ -1178,8 +1189,11 @@ def claim_key_mail(target, ocr, stop_event, run, tag, save, *, settlement=None, 
         frame, opened = fortress._wait_alliance_page(
             target, ocr, stop_event, lambda im, ln: fortress.read_control_reward(im, ln, ocr),
             "钥匙邮件详情和右上角时间未确认")
-        if opened.target != label or listed_stamp is not None and opened.stamp != listed_stamp:
+        if (label is not None and opened.target != label
+                or listed_stamp is not None and opened.stamp != listed_stamp):
             raise ValueError("钥匙邮件详情与列表不一致")
+        if not outstanding(opened.target, opened.stamp):
+            raise fortress.PageNotVerified("钥匙邮件详情与本站待领目标不符")
         return frame, opened
 
     frame, image, lines = fortress._alliance_frame(target, ocr, stop_event)
