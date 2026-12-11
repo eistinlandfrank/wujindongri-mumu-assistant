@@ -479,6 +479,21 @@ def _scroll_war_list(target, stop_event, frame, *, up=True, wide=False):
     target.shell(["input", "swipe", *map(str, (*start, *end, duration_ms))], timeout=2)
 
 
+def _confirm_march_rows(previous, current):
+    """Confirm a row across frames even when adjacent cards enter or leave view."""
+    tolerance = fortress.MARCH_TIME_TOLERANCE
+    confirmed = []
+    for name, arrival in current:
+        candidates = [earlier for label, earlier in previous
+                      if label == name and abs(earlier - arrival) <= tolerance]
+        if len(candidates) != 1:
+            continue
+        prior = candidates[0]
+        if sum(label == name and abs(prior - later) <= tolerance for label, later in current) == 1:
+            confirmed.append((name, min(arrival, prior)))
+    return tuple(confirmed)
+
+
 def read_march_arrivals(target, ocr, stop_event, station, until, *, decide=None, on_rally=None,
                         boarding=None, max_watch=None, solo_pending=None, on_solo_empty=None):
     tag = station["alliance"]
@@ -554,12 +569,7 @@ def read_march_arrivals(target, ocr, stop_event, station, until, *, decide=None,
             if selected in tabs and (marches := fortress.fortress_marches(image, lines, ocr, tab=selected)) is not None:
                 current = tuple((name, observed + timedelta(seconds=seconds))
                                 for name, seconds in marches if name in names_by_tab[selected])
-                if current and len(current) == len(previous) and all(
-                    name == prior_name and abs(prior - arrival) <= fortress.MARCH_TIME_TOLERANCE
-                    for (name, arrival), (prior_name, prior) in zip(current, previous)
-                ):
-                    confirmed = tuple((name, min(arrival, prior))
-                                      for (name, arrival), (_, prior) in zip(current, previous))
+                confirmed = _confirm_march_rows(previous, current)
                 previous = current
             else:
                 previous = ()
