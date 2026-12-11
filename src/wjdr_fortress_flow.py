@@ -940,6 +940,8 @@ def _watch_station_marches(target, ocr, stop_event, run, station, occupied, chec
         return decide(confirmed, tab)
 
     while not stop_event.is_set():
+        if not garrison.previous_targets(run, datetime.now(fortress.SHANGHAI), tag):
+            return read_march_arrivals(target, ocr, stop_event, station, None, decide=decide, **rally_options)
         result = read_march_arrivals(target, ocr, stop_event, station, None, decide=observe,
                                      max_watch=garrison.WATCH_SECONDS, **rally_options)
         if result is not None:
