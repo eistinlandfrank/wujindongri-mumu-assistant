@@ -1230,7 +1230,10 @@ def read_alliance(lines: list[dict]) -> str | None:
 
 
 def alliance_exit_point(lines: list[dict]) -> tuple[int, int] | None:
-    if "管理" not in _text_in(lines, (70, 0, 170, 60)):
+    title = "管理" in _text_in(lines, (70, 0, 170, 60))
+    merged_title = ("令管理" in _text_in(lines, (0, 0, 55, 40))
+                    and "联盟关系" in _text_in(lines, (435, 245, 590, 305)))
+    if not (title or merged_title):
         return None
     original_list = "联盟列表" in _text_in(lines, (435, 130, 590, 187))
     relocated_list = any(text.endswith("盟列表") for text in _text_in(lines, (130, 252, 285, 550)))
