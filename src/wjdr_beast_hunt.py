@@ -923,6 +923,39 @@ def hunt_name_variants():
         return hunt_name_template(), white_mask(np.asarray(image.convert('RGB')))
 
 
+@lru_cache(maxsize=1)
+def hunt_name_color_templates():
+    patches = []
+    for state in ("idle", "selected"):
+        with Image.open(resource_path(f"assets/beast_rally_hunt_name_1080_{state}.png")) as asset:
+            patches.append(np.asarray(asset.convert("RGB")))
+    return tuple(patches)
+
+
+def match_hunt_color_tab(image, viewport, *, selected):
+    frame = image.crop(viewport.box).resize((720, 1280)).convert("RGB")
+    left, top = 19, 111
+    strip = np.asarray(frame.crop((left, top, 655, 155)))
+    matches = []
+    for active, template in enumerate(hunt_name_color_templates()):
+        scores = cv2.matchTemplate(strip, template, cv2.TM_CCOEFF_NORMED)
+        rows, cols = np.where(scores >= .94)
+        for y, x in zip(rows, cols):
+            matches.append((float(scores[y, x]), left + int(x) + template.shape[1] // 2,
+                            top + int(y) + template.shape[0] // 2, active))
+    if not matches:
+        return None
+    score, cx, cy, active = max(matches)
+    if any(abs(x - cx) > 8 or abs(y - cy) > 8 for _, x, y, _ in matches):
+        return None
+    if selected:
+        tile = np.asarray(frame.crop((cx - 28, cy - 39, cx + 28, cy + 13)))
+        yellow = (tile[:, :, 0] > 210) & (tile[:, :, 1] > 150) & (tile[:, :, 2] < 125)
+        if not active or float(yellow.mean()) < .10:
+            return None
+    return map_content_point((cx, cy - 12), (720, 1280), image), score
+
+
 def match_hunt_formation(image: Image.Image, *, selected: bool = False) -> BeastRallyMatch:
     """Require the Beast formation page and the literal 打野 name anywhere in its tab strip."""
     controls = match_beast_rally_formation_controls(image)
@@ -951,6 +984,11 @@ def match_hunt_formation(image: Image.Image, *, selected: bool = False) -> Beast
     if len(distinct_names) > 1:
         return BeastRallyMatch(BeastRallyState.UNKNOWN, None, score)
     if score < IMAGE_MATCH_THRESHOLD:
+        color = match_hunt_color_tab(image, viewport, selected=selected)
+        if color:
+            point, score = color
+            return BeastRallyMatch(BeastRallyState.FORMATION, controls.point, score,
+                                  (("hunt", point), ("dispatch", controls.point)))
         return BeastRallyMatch(BeastRallyState.UNKNOWN, None, score)
     h, w = template.shape
     cx, cy = left + x + w // 2, top + y + h // 2
