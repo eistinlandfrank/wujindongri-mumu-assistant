@@ -36,13 +36,13 @@ class CycleActionPositions:
     def __init__(self):
         self.positions = {}
 
-    def remember(self, name, image, point):
+    def remember(self, name, image, point, *, radius=(24, 12)):
         viewport = content_viewport(image)
         if not point or not (viewport.left <= point[0] < viewport.right and viewport.top <= point[1] < viewport.bottom):
             return None
         x, y = point
-        rx = max(3, round(viewport.width * 24 / 1440))
-        ry = max(3, round(viewport.height * 12 / 2560))
+        rx = max(3, round(viewport.width * radius[0] / 1440))
+        ry = max(3, round(viewport.height * radius[1] / 2560))
         box = (x-rx, y-ry, x+rx, y+ry)
         if box[0] < viewport.left or box[1] < viewport.top or box[2] > viewport.right or box[3] > viewport.bottom:
             return None
@@ -52,7 +52,7 @@ class CycleActionPositions:
             record.image(Image.fromarray(crop.astype(np.uint8)), "巨兽坐标缓存", name=name, region=box, point=point)
         return point
 
-    def reuse(self, name, image, recognized_point=None):
+    def reuse(self, name, image, recognized_point=None, *, max_difference=12):
         cached = self.positions.get(name)
         if not cached:
             return None
@@ -65,11 +65,11 @@ class CycleActionPositions:
             return None  # Persisted coordinates carry no screenshot/pixel proof.
         current = np.asarray(image.crop(box).convert('L'), dtype=np.int16)
         difference = float(np.mean(np.abs(current-crop))) if current.shape == crop.shape else None
-        hit = difference is not None and difference <= 12
+        hit = difference is not None and difference <= max_difference
         if (record := active_maintenance()) is not None:
             record.image(Image.fromarray(current.astype(np.uint8)), "巨兽缓存核对裁图", name=name, region=box)
             record.event("缓存", name, {"source": "巨兽坐标", "point": point, "difference": difference,
-                                      "max_difference": 12, "hit": hit})
+                                      "max_difference": max_difference, "hit": hit})
         return point if hit else None
 
     def cached_point(self, name, image):
@@ -199,6 +199,12 @@ def target_conflict_templates():
                  for name in ('beast_same_target_warning.png','beast_same_target_cancel.png'))
 
 
+@lru_cache(maxsize=1)
+def target_conflict_warning_1080():
+    with Image.open(resource_path('assets/beast_same_target_warning_1080.png')) as asset:
+        return np.asarray(asset.convert('RGB'))
+
+
 def match_same_target_conflict(image):
     """Exact warning sentence AND orange Cancel; never generic Confirm/X."""
     viewport=content_viewport(image)
@@ -206,10 +212,15 @@ def match_same_target_conflict(image):
         return None
     rgb=np.asarray(image.crop((viewport.left,viewport.top,viewport.right,viewport.bottom)).resize((1440,2560)).convert('RGB'))
     body,cancel=target_conflict_templates()
-    for region,template in ((rgb[1120:1300,180:1260],body),(rgb[1535:1620,240:580],cancel)):
-        score=cv2.matchTemplate(region,template,cv2.TM_CCOEFF_NORMED)[0,0]
-        if score<IMAGE_MATCH_THRESHOLD or np.abs(region.astype(float)-template).mean()>16:
-            return None
+    def matches(region, template):
+        return (cv2.matchTemplate(region, template, cv2.TM_CCOEFF_NORMED)[0, 0] >= IMAGE_MATCH_THRESHOLD
+                and np.abs(region.astype(float) - template).mean() <= 16)
+
+    if not matches(rgb[1535:1620,240:580], cancel):
+        return None
+    warning = rgb[1120:1300,180:1260]
+    if not matches(warning, body) and not matches(warning, target_conflict_warning_1080()):
+        return None
     return map_content_point((420,1580),BUILTIN_DAILY_TASK_REFERENCE_SIZE,image)
 
 

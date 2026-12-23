@@ -430,6 +430,113 @@ def beast_stamina_close_point(image, threshold=IMAGE_MATCH_THRESHOLD):
     return point
 
 
+BEAST_PAGE_STALL_SECONDS = 5.0
+
+
+def beast_recovery_page(image, threshold=IMAGE_MATCH_THRESHOLD):
+    """Reclassify a fresh frame using the Beast route's existing recognizers."""
+    from wjdr_beast_hunt import beast_mixed_single_shield, match_same_target_conflict
+
+    if daily_network_dialog_is_visible(image, threshold):
+        return "network", None
+    conflict = match_same_target_conflict(image)
+    stamina = beast_stamina_close_point(image, threshold)
+    if conflict or stamina:
+        if conflict and stamina:
+            return None
+        return ("conflict", conflict) if conflict else ("stamina", stamina)
+
+    drawer = match_beast_rally_search_drawer_without_level(image)
+    if not drawer and daily_gather_selector_is_valid(image):
+        drawer = beast_rally_beast_target_point(image)
+    candidates = []
+    for page, point in (
+        ("formation", match_beast_rally_formation_controls(image, threshold).point),
+        ("sheet", match_beast_rally_sheet_controls(image, threshold).point),
+        ("target", match_beast_rally_open_button(image, threshold)[0]),
+        ("drawer", drawer),
+        ("queue", match_beast_rally_progress_sidebar_expanded(image, threshold)[0]),
+        ("city", match_daily_city_wilderness_entry(image, threshold)[0]),
+    ):
+        if point:
+            candidates.append((page, point))
+    if not any(page == "formation" for page, _ in candidates):
+        empty = beast_mixed_single_shield(image)
+        if empty and empty[:2] == (0, 0):
+            candidates.append(("formation", empty[2]))
+    if len(candidates) > 1:
+        return None
+    if candidates:
+        return candidates[0]
+    world = match_beast_rally_world_search(image, threshold)[0]
+    if world:
+        return "world", world
+    if match_beast_exception_exploration_header(image):
+        return "exploration", (0, 0)
+    alliance = detect_alliance_page(image, max(threshold, 0.98))
+    if alliance and alliance.page is AlliancePage.ALLIANCE_HOME:
+        return "alliance", (0, 0)
+    return None
+
+
+def beast_recover_navigation(capture, classify, target, pending, ready, stop_event, report,
+                             *, clock=time.monotonic):
+    """Roll back a confirmed pre-dispatch page to the first safe checkpoint."""
+    deadline = clock() + 3 * BEAST_PAGE_STALL_SECONDS
+    previous = None
+    previous_frame = None
+    handled_pages = set()
+    while not stop_event.is_set() and clock() < deadline:
+        target.check_active()
+        frame = capture()
+        if stop_event.is_set() or clock() >= deadline:
+            break
+        match = classify(frame)
+        if match and match[0] == "network":
+            report("页面复查确认游戏离线")
+            return False
+        if not match or not previous or previous[0] != match[0] or not match[1] or not previous[1] or (
+            max(abs(a - b) for a, b in zip(previous[1], match[1])) > 8
+        ):
+            previous = match
+            previous_frame = frame
+            if not match and stop_event.wait(0.1):
+                break
+            continue
+        page, point = match
+        target.check_active()
+        if pending():
+            report(f"双帧确认{page}，存在未决交易，保留记录和页面")
+            return False
+        if page == "world":
+            if ready(previous_frame, frame):
+                report("双帧确认野外，重新读取队列再继续")
+                return True
+            if stop_event.wait(0.1):
+                break
+            previous = match
+            previous_frame = frame
+            continue
+        if page in handled_pages:
+            # The previous input may still be rendering. Never replay it.
+            if stop_event.wait(0.1):
+                break
+            continue
+        if page in {"city", "queue", "stamina"}:
+            target.tap(*point)
+        elif page in {"drawer", "target", "sheet", "formation", "exploration", "alliance"}:
+            target.back()
+        else:
+            report(f"双帧确认{page}，当前记录不能安全处理该页面")
+            return False
+        handled_pages.add(page)
+        report(f"双帧确认{page}，已发送一次页面恢复操作")
+        previous = None
+        previous_frame = None
+    report("流程页面未稳定恢复")
+    return False
+
+
 def beast_replenish_items(required, read_pair, begin, confirm, tap, stopped):
     """Use at most three restore-10 items, one durable transaction at a time.
 
@@ -1560,7 +1667,8 @@ class MainWindow(FrontendLayout, ScoreboardUI, ScheduleUI, FortressUI, BearUI, Q
             return
         beast_assets = (*BEAST_RALLY_BUILTIN_ASSETS, "assets/beast_rally_compact_march_title.png",
                         "assets/beast_rally_hunt_name_large.png", "assets/beast_rally_compact_marching_icon.png",
-                        "assets/beast_same_target_warning.png", "assets/beast_same_target_cancel.png",
+                        "assets/beast_same_target_warning.png", "assets/beast_same_target_warning_1080.png",
+                        "assets/beast_same_target_cancel.png",
                         "assets/beast_soldier_types.png", "assets/beast_gathering_title.png",
                         "assets/beast_stamina_close_live.png")
         missing = [resource_path(asset) for asset in beast_assets if not resource_path(asset).is_file()]
@@ -1633,6 +1741,9 @@ class MainWindow(FrontendLayout, ScoreboardUI, ScheduleUI, FortressUI, BearUI, Q
             capture_latency = 0.0
             poll_interval = 0.10
             last_state_text = ""
+            route_recovery_reason = None
+            route_refresh = False
+            recoveries = 0
             action_count = 0
             baseline_queue_states: tuple[bool, ...] | None = None
             baseline_march_capacity: tuple[int, int] | None = None
@@ -1660,7 +1771,8 @@ class MainWindow(FrontendLayout, ScoreboardUI, ScheduleUI, FortressUI, BearUI, Q
                     archive_beast_stamina_fast_batch_uncertain(identity, token)
 
             def cycle_position(name: str, image: Image.Image, point: tuple[int, int]) -> tuple[int, int] | None:
-                if completed_cycles == 0:
+                nonlocal route_recovery_reason
+                if completed_cycles == 0 or route_refresh:
                     return action_positions.remember(name, image, point)
                 cached = action_positions.reuse(name, image, point)
                 # A worker may restart on the stamina overlay, finish that
@@ -1671,7 +1783,8 @@ class MainWindow(FrontendLayout, ScoreboardUI, ScheduleUI, FortressUI, BearUI, Q
                 if not cached and name == 'launch':
                     cached = action_positions.refresh_recognized(name, image, point)
                 if not cached:
-                    self._log_for_device(target.device, f"首轮位置 {name} 与当前页面不一致；零输入停止。")
+                    route_recovery_reason = f"首轮位置 {name} 与当前页面不一致"
+                    self._log_for_device(target.device, route_recovery_reason)
                 return cached
 
             def set_state(text: str) -> None:
@@ -1681,9 +1794,13 @@ class MainWindow(FrontendLayout, ScoreboardUI, ScheduleUI, FortressUI, BearUI, Q
                     self.signals.beast_rally_state.emit(text)
 
             def capture() -> Image.Image:
-                nonlocal capture_latency, poll_interval, race_evidence_frames
+                nonlocal capture_latency, poll_interval, race_evidence_frames, route_recovery_reason
                 started = time.monotonic()
-                image = target.screenshot()
+                try:
+                    image = target.screenshot()
+                except AdbError:
+                    route_recovery_reason = "MuMu 截图仍未恢复"
+                    raise
                 if race_evidence_frames > 0:
                     race_evidence_frames -= 1
                     # Temporary user-coordinated race probe: central message
@@ -1733,13 +1850,33 @@ class MainWindow(FrontendLayout, ScoreboardUI, ScheduleUI, FortressUI, BearUI, Q
                 except OSError as exc:
                     self._log_for_device(target.device, f"巨兽集结留证失败：{exc}")
 
+            def cached_route_point(image, name, *guards):
+                if profile.run_mode != 'fast' or not completed_cycles or route_refresh:
+                    return None
+                point = action_positions.reuse(name, image)
+                if point and all(action_positions.reuse(guard, image, max_difference=0) for guard in guards):
+                    return point
+                return None
+
+            quick_checks = {
+                "确认搜索页": ("beast_card", "drawer_search"),
+                "确认冰原巨兽搜索页": ("beast_card", "drawer_search"),
+                "复核冰原巨兽卡片与搜索按钮": ("selector_search", "selector_level", "selector_beast"),
+                "确认橙色集结按钮": ("rally_button",),
+                "确认发起集结页面": ("launch", "sheet_header", "sheet_three_selected"),
+                "确认3分钟已选中": ("launch", "sheet_header", "sheet_three_selected"),
+            }
+            reported_cache = set()
+
             def wait_for_double(
                 label: str,
                 matcher: Callable[[Image.Image], tuple[tuple[int, int] | None, Any]],
                 timeout: float = AUTOMATION_STEP_TIMEOUT_SECONDS,
             ) -> tuple[Image.Image, tuple[int, int], Any] | None:
                 """Use one fresh frame for routine cached navigation after cycle one."""
-                deadline = time.monotonic() + bounded_step_timeout(timeout)
+                nonlocal route_recovery_reason
+                seconds = bounded_step_timeout(min(timeout, BEAST_PAGE_STALL_SECONDS))
+                deadline = time.monotonic() + seconds
                 routine = label in {
                     "确认橙色集结按钮", "确认发起集结页面", "确认3分钟已选中", "确认出征编组页面",
                     "确认搜索页", "确认冰原巨兽搜索页", "复核冰原巨兽卡片与搜索按钮", "确认手动兵力",
@@ -1747,7 +1884,7 @@ class MainWindow(FrontendLayout, ScoreboardUI, ScheduleUI, FortressUI, BearUI, Q
                 } or label.startswith(("确认等级为 ", "确认等级已改为 ")) or (
                     label.startswith("确认第 ") and " 行兵力为 " in label
                 )
-                required = 1 if completed_cycles and routine else 2
+                required = 1 if completed_cycles and routine and not route_refresh else 2
                 previous: tuple[int, int] | None = None
                 streak = 0
                 while not self.stop_event.is_set() and time.monotonic() < deadline:
@@ -1756,7 +1893,12 @@ class MainWindow(FrontendLayout, ScoreboardUI, ScheduleUI, FortressUI, BearUI, Q
                         set_state("ADB在线但游戏网络离线：零输入停止")
                         self._log_for_device(target.device, "巨兽集结检测到游戏网络/账号离线；未执行输入。")
                         return None
-                    point, payload = matcher(image)
+                    cached = quick_checks.get(label)
+                    point = cached_route_point(image, *cached) if cached else None
+                    if point and cached[0] not in reported_cache:
+                        reported_cache.add(cached[0])
+                        self._log_for_device(target.device, f"局部画面已确认，复用 {label} 坐标 {point}。")
+                    point, payload = (point, None) if point else matcher(image)
                     if point:
                         streak = streak + 1 if stable(point, previous) else 1
                         previous = point
@@ -1770,7 +1912,9 @@ class MainWindow(FrontendLayout, ScoreboardUI, ScheduleUI, FortressUI, BearUI, Q
                         previous, streak = None, 0
                     if pause():
                         return None
-                self._log_for_device(target.device, f"{label}未在 {bounded_step_timeout(timeout):.0f} 秒内完成{required}帧确认；零输入停止。")
+                if not self.stop_event.is_set():
+                    route_recovery_reason = f"{label}未在 {seconds:g} 秒内完成{required}帧确认"
+                    self._log_for_device(target.device, route_recovery_reason)
                 return None
 
             def match_world(image: Image.Image) -> tuple[tuple[int, int] | None, float]:
@@ -2265,7 +2409,8 @@ class MainWindow(FrontendLayout, ScoreboardUI, ScheduleUI, FortressUI, BearUI, Q
                 if not drawer:
                     return None
                 image, _, _ = drawer
-                if not beast_rally_beast_target_point(image):
+                cached_card = cached_route_point(image, "beast_card", "drawer_search")
+                if not cached_card and not beast_rally_beast_target_point(image):
                     # The drawer is known, but the carousel may be scrolled away.
                     # One gesture per entry: never repeat an unacknowledged input.
                     start = map_content_point((1100, 1780), (1440, 2560), image)
@@ -2288,18 +2433,12 @@ class MainWindow(FrontendLayout, ScoreboardUI, ScheduleUI, FortressUI, BearUI, Q
                             return None
                         self._log_for_device(target.device, "左划重检仍未发现巨兽；确认搜索页后向右滑动一次恢复卡片。")
                         target.shell(["input", "swipe", str(start[0]), str(start[1]), str(end[0]), str(end[1]), "350"], timeout=5)
-                selected = wait_for_double("确认冰原巨兽搜索页", selector_match)
-                if not selected:
+                target_card = ((image, cached_card, None) if cached_card
+                               else wait_for_double("确认冰原巨兽搜索页", card_in_drawer))
+                if not target_card:
                     return None
-                image, search_point, _ = selected
-                # Selector has already proved the card on this fresh frame.
-                # Reuse this job's image-anchored first-cycle location when valid.
-                beast_point = action_positions.reuse('beast_card', image) if completed_cycles else None
-                if not beast_point:
-                    beast_point = beast_rally_beast_target_point(image)
-                if not beast_point:
-                    return None
-                if completed_cycles and not action_positions.reuse('beast_card', image, beast_point):
+                image, beast_point, _ = target_card
+                if completed_cycles and not route_refresh and not action_positions.reuse('beast_card', image, beast_point):
                     # The drawer can settle at a different position after reopening.
                     # Recheck the exact card and its drawer in two fresh frames.
                     refreshed = wait_for_double("重新确认冰原巨兽卡片", card_in_drawer, timeout=5.0)
@@ -2313,12 +2452,18 @@ class MainWindow(FrontendLayout, ScoreboardUI, ScheduleUI, FortressUI, BearUI, Q
                     beast_point = cycle_position('beast_card', image, beast_point)
                 if not beast_point:
                     return None
+                if not cached_card and profile.run_mode == 'fast':
+                    drawer_button = match_beast_rally_search_drawer_without_level(image)
+                    if drawer_button:
+                        action_positions.remember("drawer_search", image, drawer_button)
                 target.tap(*beast_point)
                 self._log_for_device(target.device, f"点击精确冰原巨兽卡片 {beast_point}。")
                 selected = wait_for_double("复核冰原巨兽卡片与搜索按钮", selector_match)
                 if not selected:
                     return None
                 image, search_point, _ = selected
+                if cached_route_point(image, "selector_search", "selector_level", "selector_beast") == search_point:
+                    return image, search_point
                 def configured(image: Image.Image) -> tuple[tuple[int, int] | None, int | None]:
                     point = beast_rally_selector_search_point(image)
                     value = read_beast_rally_selector_level(image) if point else None
@@ -2326,6 +2471,13 @@ class MainWindow(FrontendLayout, ScoreboardUI, ScheduleUI, FortressUI, BearUI, Q
 
                 current = read_beast_rally_selector_level(image)
                 if current == profile.beast_level:
+                    if profile.run_mode == 'fast':
+                        field = beast_rally_level_field_point(image)
+                        if field:
+                            action_positions.remember("selector_level", image, field, radius=(78, 52))
+                            beast = beast_rally_beast_target_point(image)
+                            if beast:
+                                action_positions.remember("selector_beast", image, beast)
                     # The post-card selector frame is already fresh and verified.
                     # Later cycles require one routine frame, not another capture.
                     if completed_cycles:
@@ -2616,12 +2768,13 @@ class MainWindow(FrontendLayout, ScoreboardUI, ScheduleUI, FortressUI, BearUI, Q
 
             def wait_queue_capacity_frame(seed=None):
                 """Keep physical slots separate from double-confirmed blue and gathering rows."""
-                nonlocal baseline_concurrent, baseline_march_capacity
+                nonlocal baseline_concurrent, baseline_march_capacity, route_recovery_reason
                 frame = seed
                 previous_exclusions = None
                 limit = profile.max_concurrent_rallies
                 previous_timers = ()
                 timer_capacity = None
+                unknown_since = None
                 while not self.stop_event.is_set():
                     if frame is None:
                         frame = capture()
@@ -2672,6 +2825,7 @@ class MainWindow(FrontendLayout, ScoreboardUI, ScheduleUI, FortressUI, BearUI, Q
                         baseline_march_capacity = (cap.used, cap.total)
                         return frame, search
                     if valid_numeric:
+                        unknown_since = None
                         capacity = (cap.used, cap.total)
                         if timer_capacity != capacity:
                             timer_capacity = capacity
@@ -2686,6 +2840,12 @@ class MainWindow(FrontendLayout, ScoreboardUI, ScheduleUI, FortressUI, BearUI, Q
                                    f"等待巨兽出征空位（左侧 {cap.used}/{cap.total}，并发上限 {limit}）")
                         set_state(f"{countdown} · {waiting}" if countdown else waiting)
                     else:
+                        now = time.monotonic()
+                        if unknown_since is None:
+                            unknown_since = now
+                        elif now - unknown_since >= BEAST_PAGE_STALL_SECONDS:
+                            route_recovery_reason = "队列画面持续无法确认"
+                            return None
                         timer_capacity = None
                         set_state("巨兽队列识别中")
                     frame = None
@@ -2986,6 +3146,7 @@ class MainWindow(FrontendLayout, ScoreboardUI, ScheduleUI, FortressUI, BearUI, Q
 
             def run_one_cycle(*, reconciliation_only: bool = False) -> bool:
                 nonlocal action_count, search_race_pause, race_evidence_frames, recent_unconfirmed_dispatch, pending_submission_token, fast_select_three, cached_route_checked
+                nonlocal route_recovery_reason
                 from wjdr_backend import cancel_beast_rally_submitted_conflict
                 first_context = capture()
                 first_context_point, _ = match_wilderness_context(first_context)
@@ -3281,8 +3442,7 @@ class MainWindow(FrontendLayout, ScoreboardUI, ScheduleUI, FortressUI, BearUI, Q
                         or match_beast_rally_progress_sidebar_expanded(second_context, threshold)[0]):
                     queue_seed = second_context
                 else:
-                    world = ensure_wilderness()
-                    if not world:
+                    if not recover_route("当前页需要重新定位"):
                         return False
                     queue_seed = None  # page may have changed during recovery
                 if not recover_pending_reservation():
@@ -3303,7 +3463,7 @@ class MainWindow(FrontendLayout, ScoreboardUI, ScheduleUI, FortressUI, BearUI, Q
                 # A 100 ms blind route can outrun game transitions and tap a
                 # different page. Fast mode reuses recognized coordinates, but
                 # waits for each corresponding page before the next input.
-                if profile.run_mode != 'fast' and beast_should_use_cached_six_route(completed_cycles, loaded_route,
+                if not route_refresh and profile.run_mode != 'fast' and beast_should_use_cached_six_route(completed_cycles, loaded_route,
                                                       profile.max_concurrent_rallies, profile.troop_mode,
                                                       wanted_troops, search_race_pause,
                                                       fast_mode=profile.run_mode == 'fast'):
@@ -3361,6 +3521,7 @@ class MainWindow(FrontendLayout, ScoreboardUI, ScheduleUI, FortressUI, BearUI, Q
 
                 selector = configure_level()
                 if not selector:
+                    route_recovery_reason = route_recovery_reason or "巨兽搜索设置未确认"
                     return False
                 image, search_button = selector
                 search_button = cycle_position('selector_search', image, search_button)
@@ -3380,8 +3541,6 @@ class MainWindow(FrontendLayout, ScoreboardUI, ScheduleUI, FortressUI, BearUI, Q
 
                 opened = wait_for_double(
                     "确认橙色集结按钮",
-                    (lambda image: (action_positions.reuse('rally_button', image), None))
-                    if completed_cycles else
                     (lambda image: match_beast_rally_open_button(image, threshold)),
                 )
                 if not opened:
@@ -3400,8 +3559,9 @@ class MainWindow(FrontendLayout, ScoreboardUI, ScheduleUI, FortressUI, BearUI, Q
                 if not sheet_controls:
                     return False
                 image, _, controls = sheet_controls
-                exact_sheet = match_beast_rally_sheet(image, threshold)
-                if exact_sheet.state is not BeastRallyState.RALLY_SHEET:
+                cached_launch = cached_route_point(image, "launch", "sheet_header", "sheet_three_selected")
+                exact_sheet = None if cached_launch else match_beast_rally_sheet(image, threshold)
+                if exact_sheet is not None and exact_sheet.state is not BeastRallyState.RALLY_SHEET:
                     three = beast_rally_three_minutes_point(image)
                     if not three:
                         return False
@@ -3412,7 +3572,9 @@ class MainWindow(FrontendLayout, ScoreboardUI, ScheduleUI, FortressUI, BearUI, Q
                     self._log_for_device(target.device, f"点击精确3分钟选项 {three}。")
                 # Confirm the exact selected state separately from the broader
                 # sheet controls, with the cycle-specific frame count.
-                if (completed_cycles and exact_sheet.state is BeastRallyState.RALLY_SHEET
+                if cached_launch:
+                    sheet = (image, cached_launch, None)
+                elif (completed_cycles and exact_sheet.state is BeastRallyState.RALLY_SHEET
                         and exact_sheet.point and not self.stop_event.is_set()):
                     # Already proved on the fresh post-click controls frame.
                     sheet = (image, exact_sheet.point, exact_sheet)
@@ -3423,7 +3585,12 @@ class MainWindow(FrontendLayout, ScoreboardUI, ScheduleUI, FortressUI, BearUI, Q
                     )
                 if not sheet:
                     return False
-                image, launch, _ = sheet
+                image, launch, selected_sheet = sheet
+                if selected_sheet is not None and profile.run_mode == 'fast':
+                    anchors = dict(selected_sheet.anchors)
+                    for guard, anchor in (("sheet_header", "header"), ("sheet_three_selected", "three_minutes")):
+                        if anchor in anchors:
+                            action_positions.remember(guard, image, anchors[anchor], radius=(63, 32))
                 launch = cycle_position('launch', image, launch)
                 if not launch:
                     return False
@@ -3486,6 +3653,7 @@ class MainWindow(FrontendLayout, ScoreboardUI, ScheduleUI, FortressUI, BearUI, Q
                 else:
                     configured = configure_single_shield()
                     if not configured:
+                        route_recovery_reason = route_recovery_reason or "出征兵力未确认"
                         return False
                     if isinstance(configured, tuple):
                         plus, dispatch, cost = configured
@@ -3548,6 +3716,28 @@ class MainWindow(FrontendLayout, ScoreboardUI, ScheduleUI, FortressUI, BearUI, Q
                 self._log_for_device(target.device, f"提交{troop_label}出征 {dispatch}；" + ("保留防重标记，" if profile.run_mode == 'fast' else "25点按不确定记账，") + "继续查看队列。")
                 return True
 
+            def recover_route(reason):
+                from wjdr_beast_supervision import verify_bound_identity
+
+                def report(message):
+                    set_state(message)
+                    self._log_for_device(target.device, message)
+
+                def ready(first, second):
+                    a = read_beast_rally_collapsed_march_capacity(first, threshold, world_proven=True)
+                    b = read_beast_rally_collapsed_march_capacity(second, threshold, world_proven=True)
+                    return bool(a and b and (a.used, a.total, a.evidence) == (b.used, b.total, b.evidence))
+
+                report(f"巨兽流程复查：{reason}。重新匹配各步骤画面。")
+                if (not target.foreground_is_game()
+                        or verify_bound_identity(self.adb, target.device, identity) is not True):
+                    report("游戏或模拟器绑定未确认，停止恢复")
+                    return False
+                return beast_recover_navigation(
+                    capture, lambda frame: beast_recovery_page(frame, threshold), target,
+                    lambda: has_unresolved_actions(identity), ready, self.stop_event, report,
+                )
+
             # The reconciliation-only branch also calls run_one_cycle(), which
             # reads this value when handling an interrupted item transaction.
             completed_cycles = 0
@@ -3579,11 +3769,31 @@ class MainWindow(FrontendLayout, ScoreboardUI, ScheduleUI, FortressUI, BearUI, Q
                     set_state("游戏不在前台：零输入停止")
                     self._log_for_device(target.device, "游戏不在前台；巨兽集结未输入并停止。")
                     break
-                if not run_one_cycle():
+                route_recovery_reason = None
+                try:
+                    finished = run_one_cycle()
+                except InitialRecognitionTimeout as exc:
+                    finished = False
+                    route_recovery_reason = str(exc)
+                except AdbError:
+                    if not route_recovery_reason:
+                        raise
+                    finished = False
+                if not finished:
                     if retry_target_requested and not self.stop_event.is_set():
                         retry_target_requested=False
                         continue
+                    if route_recovery_reason and recoveries < 3 and not self.stop_event.is_set():
+                        recoveries += 1
+                        if recover_route(route_recovery_reason):
+                            action_positions = CycleActionPositions()
+                            route_refresh = True
+                            cached_route_checked = True
+                            continue
                     break
+                recoveries = 0
+                route_refresh = False
+                retry_target_requested = False
                 completed_cycles += 1
                 target_conflicts = 0
                 if max_cycles and completed_cycles >= max_cycles:
