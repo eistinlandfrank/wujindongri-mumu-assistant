@@ -3261,12 +3261,17 @@ class MuMuADB:
 
     def _run(self, args: list[str], timeout: float = 20, binary: bool = False) -> bytes | str:
         command = args[2:] if len(args) >= 2 and args[0] == "-s" else args
-        if command[:1] in (["shell"], ["exec-out"]) and re.search(
+        bound_tap = (
+            len(args) == 7 and args[:2] == ["-s", self.device] and bool(self.device)
+            and args[2:5] == ["shell", "input", "tap"]
+            and all(re.fullmatch(r"[0-9]+", value) for value in args[5:])
+        )
+        if not bound_tap and command[:1] in (["shell"], ["exec-out"]) and re.search(
             r"(?:^|[;&|]\s*)(?:cmd\s+)?(?:input\b|sendevent\b|monkey\b|"
             r"am\s+start\b|service\s+call\s+clipboard\b)",
             " ".join(command[1:]).lstrip(),
         ):
-            raise AdbError("模拟器输入只允许使用 MuMu IPC")
+            raise AdbError("只有绑定设备的单次点击支持 ADB；其他输入使用 MuMu IPC")
         record = active_maintenance()
         if record is not None:
             directed = len(args) >= 2 and args[0] == "-s"
@@ -3576,9 +3581,21 @@ class MuMuADB:
     def _send_input(self, action, values, *, timeout):
         if not self.device:
             raise AdbError("尚未选择模拟器设备。")
-        if action in ("taps", "keyevent", "keycombination", "text"):
+        if action == "taps":
+            x, y, count, pause_ms = values
+            deadline = time.monotonic() + timeout
+            for attempt in range(count):
+                if attempt:
+                    time.sleep(pause_ms / 1000)
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise AdbError("ADB 点击超时，未重放输入")
+                self._run(self._device_args(["shell", "input", "tap", str(x), str(y)]),
+                          timeout=min(remaining, 3.0))
+            return
+        if action in ("keyevent", "keycombination", "text"):
             # Keep warm requests short; first bind is also bounded by the caller.
-            input_timeout = 0.7 if action == "taps" and values[2] == 1 else 1.3
+            input_timeout = 1.3
         else:
             input_timeout = values[-1] / 1000 + 0.7
         self._ipc_screenshots.input(

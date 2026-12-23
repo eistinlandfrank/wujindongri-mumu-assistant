@@ -1060,10 +1060,16 @@ def beast_mixed_single_shield(image: Image.Image, *, formation_enabled: bool | N
             disabled = np.asarray(source.convert('RGB'))
         rgb = np.asarray(frame)
         region = rgb[:307, :662]
+        # The inactive control can shift by a few pixels after resampling.
+        button_roi = rgb[2349:2433, 923:1251]
+        _, disabled_score, _, (button_x, button_y) = cv2.minMaxLoc(
+            cv2.matchTemplate(button_roi, disabled, cv2.TM_CCOEFF_NORMED)
+        )
+        button = button_roi[button_y:button_y + disabled.shape[0],
+                            button_x:button_x + disabled.shape[1]]
         if (cv2.minMaxLoc(cv2.matchTemplate(region, anchor, cv2.TM_CCOEFF_NORMED))[1] < IMAGE_MATCH_THRESHOLD
-                or disabled.shape != rgb[2353:2429, 927:1247].shape
-                or cv2.matchTemplate(rgb[2353:2429, 927:1247], disabled, cv2.TM_CCOEFF_NORMED)[0, 0] < IMAGE_MATCH_THRESHOLD
-                or np.abs(rgb[2353:2429, 927:1247].astype(float) - disabled).mean() > 16):
+                or disabled_score < IMAGE_MATCH_THRESHOLD
+                or np.abs(button.astype(float) - disabled).mean() > 16):
             return None
     row_index = beast_first_visible_shield_row(image)
     if row_index is None:

@@ -806,7 +806,7 @@ def beast_cached_six_navigation(image, positions, target, stop_event, *, select_
 def beast_fast_single_shield_dispatch(identity: str, cost: int, plus: tuple[int, int],
                                       dispatch: tuple[int, int], target: Any, stop_event: Any,
                                       *, clear: tuple[int, int] | None = None,
-                                      estimated: bool = False, trace=None) -> bool:
+                                      estimated: bool = False, trace=None, confirm=None) -> bool:
     """Record both possible inputs before sending either; never retry on ambiguity."""
     target.check_active()
     if not beast_shield_plus_claim(identity):
@@ -829,7 +829,10 @@ def beast_fast_single_shield_dispatch(identity: str, cost: int, plus: tuple[int,
     target.tap(*plus)
     if trace:
         trace('shield_plus:returned')
-    if stop_event.wait(0.05):
+    if confirm is not None:
+        if not confirm(dispatch):
+            return False
+    elif stop_event.wait(0.05):
         return False
     if trace:
         trace('dispatch:before')
@@ -1907,7 +1910,7 @@ class MainWindow(FrontendLayout, ScoreboardUI, ScheduleUI, FortressUI, BearUI, Q
                     return False
                 initial = capture()
                 if wanted_troops == (1, 0, 0):
-                    second = capture() if not completed_cycles else initial
+                    second = capture() if not completed_cycles or profile.run_mode == 'fast' else initial
                     first_state = beast_mixed_single_shield(initial)
                     second_state = beast_mixed_single_shield(second)
                     if not first_state or first_state != second_state:
@@ -3411,7 +3414,8 @@ class MainWindow(FrontendLayout, ScoreboardUI, ScheduleUI, FortressUI, BearUI, Q
                 self._log_for_device(target.device, f"点击3分钟页的发起集结 {launch}。")
                 save_evidence(image, launch, "launch_three_minutes", f"3分钟选中并{'单' if completed_cycles else '双'}帧确认后发起集结。")
 
-                if completed_cycles and profile.troop_mode != "formation" and wanted_troops == (1, 0, 0):
+                if (completed_cycles and profile.run_mode != 'fast'
+                        and profile.troop_mode != "formation" and wanted_troops == (1, 0, 0)):
                     # Allow the launch animation to settle before cached taps.
                     # This fixed delay is not proof that the page has loaded.
                     if self.stop_event.wait(0.1 if profile.run_mode == 'fast' else 1.0):
@@ -3474,8 +3478,18 @@ class MainWindow(FrontendLayout, ScoreboardUI, ScheduleUI, FortressUI, BearUI, Q
                         if not beast_rally_stamina_limit_allows(spent + reserved + uncertain, cost, 0 if profile.run_mode == 'fast' else profile.stamina_limit):
                             self._log_for_device(target.device, f"体力上限不足下一次 {cost} 消耗，未点击加号或出征。")
                             return False
-                        if not beast_fast_single_shield_dispatch(identity, cost, plus, dispatch, target,
-                                                                self.stop_event, estimated=True):
+                        def confirm_single_shield(point):
+                            def match(frame):
+                                state = beast_mixed_single_shield(frame)
+                                control = match_beast_rally_formation_controls(frame, threshold).point
+                                return (point if state and state[:2] == (1, 1) and stable(control, point)
+                                        else None), None
+                            return bool(wait_for_double("确认单盾与出征按钮", match, timeout=5.0))
+
+                        if not beast_fast_single_shield_dispatch(
+                            identity, cost, plus, dispatch, target, self.stop_event, estimated=True,
+                            confirm=confirm_single_shield if profile.run_mode == 'fast' else None,
+                        ):
                             self._log_for_device(target.device, "单盾快速出征未完成；保留未决记录，不重复输入。")
                             return False
                         action_count += 1
