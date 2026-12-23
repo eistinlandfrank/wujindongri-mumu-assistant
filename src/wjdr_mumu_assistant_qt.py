@@ -883,19 +883,23 @@ def beast_account2_route_trace(identity, report, *, clock=time.monotonic):
 
 
 def beast_cached_six_navigation(image, positions, target, stop_event, *, select_three=False,
-                                page_wait_seconds=1.0, trace=None):
-    """Navigate once with first-cycle coordinates; never replay an input."""
+                                page_wait_seconds=1.0, trace=None, locate_search=None):
+    """Navigate with cached coordinates and an optional live Search locator."""
     if page_wait_seconds not in (0.1, 1.0, 2.0, 3.0, 4.0):
         raise ValueError('unsupported Beast page transition delay')
     names = ['world_search', 'beast_card', 'selector_search', 'rally_button']
     if select_three:
         names.append('three_minutes')
     names.append('launch')
-    points = [(name, positions.cached_point(name, image)) for name in names]
-    if any(point is None for _, point in points):
+    points = {name: positions.cached_point(name, image) for name in names
+              if name != 'selector_search' or locate_search is None}
+    if any(point is None for point in points.values()):
         return None  # No input was sent; the normal recognition path may run.
-    for name, point in points:
+    for name in names:
         if stop_event.is_set():
+            return False
+        point = locate_search() if name not in points else points[name]
+        if not point or stop_event.is_set():
             return False
         target.check_active()
         if trace:
@@ -1861,7 +1865,6 @@ class MainWindow(FrontendLayout, ScoreboardUI, ScheduleUI, FortressUI, BearUI, Q
             quick_checks = {
                 "确认搜索页": ("beast_card", "drawer_search"),
                 "确认冰原巨兽搜索页": ("beast_card", "drawer_search"),
-                "复核冰原巨兽卡片与搜索按钮": ("selector_search", "selector_level", "selector_beast"),
                 "确认橙色集结按钮": ("rally_button",),
                 "确认发起集结页面": ("launch", "sheet_header", "sheet_three_selected"),
                 "确认3分钟已选中": ("launch", "sheet_header", "sheet_three_selected"),
@@ -1872,6 +1875,8 @@ class MainWindow(FrontendLayout, ScoreboardUI, ScheduleUI, FortressUI, BearUI, Q
                 label: str,
                 matcher: Callable[[Image.Image], tuple[tuple[int, int] | None, Any]],
                 timeout: float = AUTOMATION_STEP_TIMEOUT_SECONDS,
+                *,
+                first_point: tuple[int, int] | None = None,
             ) -> tuple[Image.Image, tuple[int, int], Any] | None:
                 """Use one fresh frame for routine cached navigation after cycle one."""
                 nonlocal route_recovery_reason
@@ -1881,12 +1886,12 @@ class MainWindow(FrontendLayout, ScoreboardUI, ScheduleUI, FortressUI, BearUI, Q
                     "确认橙色集结按钮", "确认发起集结页面", "确认3分钟已选中", "确认出征编组页面",
                     "确认搜索页", "确认冰原巨兽搜索页", "复核冰原巨兽卡片与搜索按钮", "确认手动兵力",
                     "复核出征配置与普通出征",
-                } or label.startswith(("确认等级为 ", "确认等级已改为 ")) or (
+                } or (
                     label.startswith("确认第 ") and " 行兵力为 " in label
                 )
                 required = 1 if completed_cycles and routine and not route_refresh else 2
-                previous: tuple[int, int] | None = None
-                streak = 0
+                previous = first_point
+                streak = int(first_point is not None)
                 while not self.stop_event.is_set() and time.monotonic() < deadline:
                     image = capture()
                     if daily_network_dialog_is_visible(image, threshold):
@@ -2398,6 +2403,11 @@ class MainWindow(FrontendLayout, ScoreboardUI, ScheduleUI, FortressUI, BearUI, Q
                     states = next_states
                 return False
 
+            def configured_search(image: Image.Image) -> tuple[tuple[int, int] | None, int | None]:
+                point = beast_rally_selector_search_point(image)
+                value = read_beast_rally_selector_level(image) if point else None
+                return (point if value == profile.beast_level else None), value
+
             def configure_level() -> tuple[Image.Image, tuple[int, int]] | None:
                 def card_in_drawer(image: Image.Image) -> tuple[tuple[int, int] | None, None]:
                     card = beast_rally_beast_target_point(image)
@@ -2462,27 +2472,12 @@ class MainWindow(FrontendLayout, ScoreboardUI, ScheduleUI, FortressUI, BearUI, Q
                 if not selected:
                     return None
                 image, search_point, _ = selected
-                if cached_route_point(image, "selector_search", "selector_level", "selector_beast") == search_point:
-                    return image, search_point
-                def configured(image: Image.Image) -> tuple[tuple[int, int] | None, int | None]:
-                    point = beast_rally_selector_search_point(image)
-                    value = read_beast_rally_selector_level(image) if point else None
-                    return (point if value == profile.beast_level else None), value
-
                 current = read_beast_rally_selector_level(image)
                 if current == profile.beast_level:
-                    if profile.run_mode == 'fast':
-                        field = beast_rally_level_field_point(image)
-                        if field:
-                            action_positions.remember("selector_level", image, field, radius=(78, 52))
-                            beast = beast_rally_beast_target_point(image)
-                            if beast:
-                                action_positions.remember("selector_beast", image, beast)
-                    # The post-card selector frame is already fresh and verified.
-                    # Later cycles require one routine frame, not another capture.
-                    if completed_cycles:
-                        return image, search_point
-                    result = wait_for_double(f"确认等级为 {profile.beast_level}", configured)
+                    # The first frame already proved both the button and level.
+                    # Check the next live frame immediately, including on later cycles.
+                    result = wait_for_double(f"确认等级为 {profile.beast_level}", configured_search,
+                                             first_point=search_point)
                     return (result[0], result[1]) if result else None
                 field = beast_rally_level_field_point(image)
                 if not field:
@@ -2507,10 +2502,10 @@ class MainWindow(FrontendLayout, ScoreboardUI, ScheduleUI, FortressUI, BearUI, Q
                 target.shell(["input", "text", str(profile.beast_level)], timeout=5)
                 target.shell(["input", "keyevent", "66"], timeout=5)
 
-                result = wait_for_double(f"确认等级已改为 {profile.beast_level}", configured)
+                result = wait_for_double(f"确认等级已改为 {profile.beast_level}", configured_search)
                 if result:
                     image, search_point, _ = result
-                    save_evidence(image, search_point, "level_ready", f"冰原巨兽等级{'单' if completed_cycles else '双'}帧确认为 {profile.beast_level}。")
+                    save_evidence(image, search_point, "level_ready", f"冰原巨兽等级双帧确认为 {profile.beast_level}。")
                     return image, search_point
                 return None
 
@@ -3484,12 +3479,17 @@ class MainWindow(FrontendLayout, ScoreboardUI, ScheduleUI, FortressUI, BearUI, Q
                             identity, lambda message: self._log_for_device(target.device, message))
                             if identity.startswith('mumu:2:android:') else None)
                         trace = trace_bundle[0] if trace_bundle else None
+
+                        def locate_search():
+                            observed = wait_for_double(f"确认等级为 {profile.beast_level}", configured_search)
+                            return observed[1] if observed else None
+
                         try:
                             routed = beast_cached_six_navigation(
                                 image, action_positions, target, self.stop_event,
                                 select_three=fast_select_three,
                                 page_wait_seconds=(0.1 if profile.run_mode == 'fast' else getattr(target, 'beast_navigation_page_delay', 1.0)),
-                                trace=trace)
+                                trace=trace, locate_search=locate_search)
                             if routed is False:
                                 return False  # A submitted navigation input is never replayed.
                             if routed is None:
@@ -3519,16 +3519,21 @@ class MainWindow(FrontendLayout, ScoreboardUI, ScheduleUI, FortressUI, BearUI, Q
                 self._log_for_device(target.device, f"点击{frame_label}的野外搜索按钮 {search}。")
                 save_evidence(image, search, "world_search", f"野外页{frame_label}后点击唯一搜索按钮。")
 
+                selector_started = time.monotonic()
                 selector = configure_level()
                 if not selector:
                     route_recovery_reason = route_recovery_reason or "巨兽搜索设置未确认"
                     return False
                 image, search_button = selector
-                search_button = cycle_position('selector_search', image, search_button)
-                if not search_button:
-                    return False
+                if not completed_cycles or route_refresh:
+                    action_positions.remember('selector_search', image, search_button)
+                selector_ms = round(1000 * (time.monotonic() - selector_started))
                 target.tap(*search_button)
-                self._log_for_device(target.device, f"点击冰原巨兽搜索 {search_button}，等级 {profile.beast_level}。")
+                self._log_for_device(
+                    target.device,
+                    f"双帧实时识图后点击冰原巨兽搜索 {search_button}，等级 {profile.beast_level}，"
+                    f"搜索页确认耗时 {selector_ms} ms。",
+                )
                 if search_race_pause:
                     delay, search_race_pause = search_race_pause, 0.0
                     self._log_for_device(target.device, "RACE_TEST_READY：搜索完成，按用户要求暂停20秒，请现在抢先集结该巨兽；本次之外不加延迟。")
