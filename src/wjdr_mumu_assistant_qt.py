@@ -2255,6 +2255,12 @@ class MainWindow(FrontendLayout, ScoreboardUI, ScheduleUI, FortressUI, BearUI, Q
                 return False
 
             def configure_level() -> tuple[Image.Image, tuple[int, int]] | None:
+                def card_in_drawer(image: Image.Image) -> tuple[tuple[int, int] | None, None]:
+                    card = beast_rally_beast_target_point(image)
+                    if card and (match_beast_rally_search_drawer(image)[0] or daily_gather_selector_is_valid(image)):
+                        return card, None
+                    return None, None
+
                 drawer = wait_for_double("确认搜索页", match_beast_rally_search_drawer)
                 if not drawer:
                     return None
@@ -2293,7 +2299,18 @@ class MainWindow(FrontendLayout, ScoreboardUI, ScheduleUI, FortressUI, BearUI, Q
                     beast_point = beast_rally_beast_target_point(image)
                 if not beast_point:
                     return None
-                beast_point = cycle_position('beast_card', image, beast_point)
+                if completed_cycles and not action_positions.reuse('beast_card', image, beast_point):
+                    # The drawer can settle at a different position after reopening.
+                    # Recheck the exact card and its drawer in two fresh frames.
+                    refreshed = wait_for_double("重新确认冰原巨兽卡片", card_in_drawer, timeout=5.0)
+                    if not refreshed:
+                        return None
+                    image, beast_point, _ = refreshed
+                    beast_point = action_positions.refresh_recognized('beast_card', image, beast_point)
+                    if beast_point:
+                        self._log_for_device(target.device, f"双帧确认冰原巨兽卡片，已更新位置 {beast_point}。")
+                else:
+                    beast_point = cycle_position('beast_card', image, beast_point)
                 if not beast_point:
                     return None
                 target.tap(*beast_point)
