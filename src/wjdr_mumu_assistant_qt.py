@@ -412,13 +412,20 @@ def beast_stamina_close_point(image, threshold=IMAGE_MATCH_THRESHOLD):
         # control still identify this page without reading stamina digits.
         controls = match_beast_rally_stamina_more_controls(image, threshold)
         viewport = content_viewport(image)
-        icon, _ = match_template(
-            image, resource_path('assets/beast_rally_stamina_item10_icon_live.png'),
-            0.985, (1440, 2560),
-            (viewport.left + int(viewport.width * .09), viewport.top + int(viewport.height * .36),
-             viewport.left + int(viewport.width * .21), viewport.top + int(viewport.height * .43)))
-        if not ((controls.state is BeastRallyState.STAMINA_MORE and icon)
-                or beast_stamina_paid_only_page(image, threshold)):
+        verified_item = None
+        if controls.state is BeastRallyState.STAMINA_MORE:
+            for asset, (left, top, right, bottom) in (
+                ('beast_rally_stamina_item10_icon_live.png', (.09, .36, .21, .43)),
+                ('beast_rally_stamina_item10_icon_1080.png', (.06, .36, .18, .43)),
+            ):
+                region = (viewport.left + int(viewport.width * left), viewport.top + int(viewport.height * top),
+                          viewport.left + int(viewport.width * right), viewport.top + int(viewport.height * bottom))
+                verified_item, _ = match_template(
+                    image, resource_path('assets/' + asset), 0.985, (1440, 2560), region,
+                )
+                if verified_item:
+                    break
+        if not verified_item and not beast_stamina_paid_only_page(image, threshold):
             return None
     viewport = content_viewport(image)
     region = (viewport.left + round(viewport.width * 1250 / 1440),
@@ -634,7 +641,7 @@ def beast_unconfirmed_world_free(first, second, a, b, limit, match_world, networ
 def beast_reconcile_sent_item_overlay(first, second, entry, *, match_item,
                                       close_point, match_formation, network,
                                       stable, reserved, check_active, tap,
-                                      capture, archive, stopped):
+                                      capture, archive, stopped, match_closed_formation=None):
     """Archive an old sent batch as unknown without sending any use again.
 
     The caller holds the account lease and uses fresh frames for this account.
@@ -645,15 +652,24 @@ def beast_reconcile_sent_item_overlay(first, second, entry, *, match_item,
         return False
     p1, p2 = match_item(first), match_item(second)
     c1, c2 = close_point(first), close_point(second)
-    if not stable(p1, p2) or not stable(c1, c2):
-        return False
-    check_active()
-    if stopped() or reserved():
-        return False
-    tap(c2)
-    after1, after2 = capture(), capture()
-    if (stopped() or reserved() or network(after1) or network(after2)
-            or not stable(match_formation(after1), match_formation(after2))):
+    if stable(p1, p2) and stable(c1, c2):
+        check_active()
+        if stopped() or reserved():
+            return False
+        tap(c2)
+        # Rendering may lag after Close; confirm through read-only retries.
+        for _ in range(4):
+            if stopped() or reserved():
+                return False
+            after1, after2 = capture(), capture()
+            if network(after1) or network(after2):
+                return False
+            if stable(match_formation(after1), match_formation(after2)):
+                break
+        else:
+            return False
+    elif (p1 or p2 or c1 or c2 or match_closed_formation is None
+          or not stable(match_closed_formation(first), match_closed_formation(second))):
         return False
     check_active()
     if stopped() or reserved():
@@ -1674,7 +1690,7 @@ class MainWindow(FrontendLayout, ScoreboardUI, ScheduleUI, FortressUI, BearUI, Q
                         "assets/beast_same_target_warning.png", "assets/beast_same_target_warning_1080.png",
                         "assets/beast_same_target_cancel.png",
                         "assets/beast_soldier_types.png", "assets/beast_gathering_title.png",
-                        "assets/beast_stamina_close_live.png")
+                        "assets/beast_stamina_close_live.png", "assets/beast_rally_stamina_item10_icon_1080.png")
         missing = [resource_path(asset) for asset in beast_assets if not resource_path(asset).is_file()]
         if missing:
             names = "、".join(path.name for path in missing)
@@ -3325,7 +3341,8 @@ class MainWindow(FrontendLayout, ScoreboardUI, ScheduleUI, FortressUI, BearUI, Q
                             check_active=target.check_active, tap=lambda point: target.tap(*point),
                             capture=capture,
                             archive=lambda token: archive_beast_stamina_fast_batch_uncertain(identity, token),
-                            stopped=self.stop_event.is_set)
+                            stopped=self.stop_event.is_set,
+                            match_closed_formation=lambda frame: exact_formation_match(frame)[0])
                         if not recovered:
                             self._log_for_device(target.device, "快速体力批次回执未知，保留记录并停止，未重复点击。")
                             return False
