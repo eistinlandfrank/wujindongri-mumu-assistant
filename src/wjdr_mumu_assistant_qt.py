@@ -2595,10 +2595,10 @@ class MainWindow(FrontendLayout, ScoreboardUI, ScheduleUI, FortressUI, BearUI, Q
                 return False
 
             def wait_queue_capacity_frame(seed=None):
-                """Reuse the current world frame, confirming any gathering discount twice."""
+                """Keep physical slots separate from double-confirmed blue and gathering rows."""
                 nonlocal baseline_concurrent, baseline_march_capacity
                 frame = seed
-                previous_gathering = None
+                previous_exclusions = None
                 limit = profile.max_concurrent_rallies
                 previous_timers = ()
                 timer_capacity = None
@@ -2615,7 +2615,7 @@ class MainWindow(FrontendLayout, ScoreboardUI, ScheduleUI, FortressUI, BearUI, Q
                         if not ensure_compact_march_panel():
                             return None
                         frame = None
-                        previous_gathering = None
+                        previous_exclusions = None
                         timer_capacity = None
                         continue
                     search = match_world(frame)[0]
@@ -2626,24 +2626,25 @@ class MainWindow(FrontendLayout, ScoreboardUI, ScheduleUI, FortressUI, BearUI, Q
                                          and 0 <= cap.used <= cap.total and cap.total > 0)
                     hidden_idle = bool(cap and cap.evidence == 'hidden_idle'
                                        and cap.used == 0 and cap.total == 0)
-                    gathering = None
+                    exclusions = None
                     phases = None
                     if hidden_idle or (valid_numeric and cap.used < min(cap.total, limit)):
                         phases = ('unknown',) * cap.used
                     elif valid_numeric and cap.used < cap.total:
-                        # Every queue occupies a game slot. Only a positively
-                        # identified gathering row can be excluded from the Beast limit.
+                        # An occupied blue slot still counts against physical capacity.
                         rows = read_compact_queue_icons(frame, cap)
-                        gather_points = tuple(row.point for row in rows if row.owner == 'gathering')
-                        if len(rows) == cap.used and cap.used - len(gather_points) < limit:
-                            gathering = (cap.used, cap.total, gather_points)
-                        if gathering is not None and gathering == previous_gathering:
-                            phases = tuple('gathering' if row.owner == 'gathering' else 'unknown' for row in rows)
-                            message = f"双帧确认 {len(gather_points)} 队采集中，左侧队列 {cap.used}/{cap.total}；采集队不计入巨兽并发，继续搜索。"
+                        blue = sum(row.owner == 'blue' for row in rows)
+                        gatherers = sum(row.owner == 'gathering' for row in rows)
+                        if (len(rows) == cap.used == len({row.point for row in rows})
+                                and cap.used - blue - gatherers < limit):
+                            exclusions = (cap.used, cap.total, tuple((r.point, r.owner) for r in rows))
+                        if exclusions is not None and exclusions == previous_exclusions:
+                            phases = tuple(r.owner if r.owner in ('blue', 'gathering') else 'unknown' for r in rows)
+                            message = f"双帧确认蓝队 {blue}、采集队 {gatherers}，实际占用 {cap.used}/{cap.total}，继续搜索。"
                             self._log_for_device(target.device, message)
                             set_state(message)
-                        elif gathering is not None and previous_gathering is None:
-                            previous_gathering = gathering
+                        elif exclusions is not None and previous_exclusions is None:
+                            previous_exclusions = exclusions
                             frame = None
                             continue
                     if phases is not None:
@@ -2668,7 +2669,7 @@ class MainWindow(FrontendLayout, ScoreboardUI, ScheduleUI, FortressUI, BearUI, Q
                         timer_capacity = None
                         set_state("巨兽队列识别中")
                     frame = None
-                    previous_gathering = gathering
+                    previous_exclusions = exclusions
                     if valid_numeric and any(row.owner == 'own' and row.seconds is not None for row in timers):
                         # Capture the next observation immediately for a readable timer.
                         continue
